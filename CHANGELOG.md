@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `Reference.save(path)` and `Reference.load(path)`: a reference as a directory of parquet tables, sparse cells and
+  `metadata.json`, with a format version checked on load. A loaded reference gives exactly the same estimates. The
+  format is described in the README.
+
+### Changed
+
+- `pyarrow` is now a core dependency (it was in the `atlas` extra), because saving and loading a reference needs it.
+- `Reference.by_sample` and `Metacells.cpm` are always stored as a single float64 block with a fixed memory layout,
+  so that results do not depend on how the table was built or read. Results are bit-for-bit those of 0.1.0 (checked
+  on the test and synthetic references).
+
 ## 0.1.0 — 2026-12-30
 
 First release. The package as used in the thesis, with its whole API translated to English.

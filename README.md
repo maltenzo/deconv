@@ -54,6 +54,39 @@ Optional, depending on the method:
 `ref.with_samples([...])` builds a reference without the test samples; `ref.replace(metacells=...)` returns a copy
 with some attribute changed.
 
+### Saving and loading a reference
+
+A reference is built once and reused by every method, so it can be written to a directory and read back:
+
+```python
+ref.save('reference/')                        # refuses a non-empty directory; overwrite=True replaces a saved one
+ref = Reference.load('reference/')            # gives exactly the same estimates as the saved reference
+```
+
+`save(path, overwrite=False, provenance=None)` writes:
+
+| File | Contents |
+|---|---|
+| `by_sample.parquet` | One row per (sample, cell type): columns `sample`, `cell_type`, `n_cells`, then one float64 column per gene, in the reference's gene order. |
+| `umis.parquet` | `cell_type`, `umis`: total UMIs of each cell type over all the atlas genes. It drives `cpm_over='all'` and `composition`; it is saved because a restricted reference keeps the value over all genes. |
+| `cells/` | Only with cells. `X.npz`: cells × genes counts (`scipy.sparse.save_npz`, compressed); `cells.parquet`: `cell_type`, `sample`, one row per cell; `genes.parquet`: `gene`, the column order of `X`. |
+| `metacells/` | Only with metacells. `meta.parquet`: `metacell` (the row label), then the columns of `metacells.meta` (`cell_type`, `n_cells`, `z0`…`zk`, optionally `maturity`); `cpm.parquet`: `metacell`, then one float64 column per gene. |
+| `metadata.json` | See below. Written last, so an interrupted write leaves a directory that does not load. |
+
+`metadata.json` fields: `format_version` (integer), `deconv_version`, `min_cells`, `cpm_over`, `exclude` (sorted list),
+`groups` (map, or `null`), `samples` (list), `n_samples`, `cell_types` (those with at least `min_cells` cells),
+`has_cells`, `has_metacells` and `provenance` (the dict passed to `save`, e.g. the parameters used to build the
+reference; `{}` by default). The pipeline can read it without loading the reference.
+
+Gene names, `exclude` and `groups` must be strings; genes cannot be called `sample`, `cell_type` or `n_cells`, nor
+metacells' genes and columns `metacell`. `save` checks this before writing anything. Names that look like numbers
+(`0001`, `1e5`, `NA`) are kept as they are. Not saved: the index names of `metacells.meta`/`cpm`, the name of the
+`n_cells` series and the caches (`_incidence`, memoised profiles).
+
+**Format version.** `format_version` is 1. It goes up whenever a change would make older versions of `deconv`
+misread a saved reference. `load` reads its own version and older ones and refuses newer ones (upgrade `deconv`), as
+well as directories with missing files or fields.
+
 ### Methods (`deconv.methods`)
 
 All have `estimate(ref, bulk)` and return RNA fractions (cell types × samples). After running, `method.info_` holds
