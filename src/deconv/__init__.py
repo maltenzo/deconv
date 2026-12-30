@@ -1,15 +1,15 @@
-"""deconv: deconvolución de bulk con una referencia unicelular.
+"""deconv: bulk deconvolution with a single-cell reference.
 
-    from deconv import Referencia, metodos, evaluacion
-    ref = Referencia.desde_anndata(adata, tipo='celltype_fine', muestra='sample', guardar_celulas=True)
-    est = metodos.NNLS().estimar(ref, bulk)          # tipos × muestras, fracción de ARN
-    res = evaluacion.comparar(metodos.catalogo(), bancos, ref)
-    res.resumen()
+    from deconv import Reference, methods, evaluation
+    ref = Reference.from_anndata(adata, cell_type_key='celltype_fine', sample_key='sample', keep_cells=True)
+    est = methods.NNLS().estimate(ref, bulk)          # cell types × samples, RNA fraction
+    res = evaluation.compare(methods.catalog(), benchmarks, ref)
+    res.summary()
 """
 
-from deconv import evaluacion, metodos, sintetico
-from deconv.referencia import Celulas, Metaceldas, Referencia
+from deconv import evaluation, methods, synthetic
+from deconv.reference import Cells, Metacells, Reference
 
 __version__ = '0.1.0'
-# `deconv.graficos` no se importa acá porque necesita matplotlib (opcional): `from deconv import graficos`
-__all__ = ['Referencia', 'Celulas', 'Metaceldas', 'metodos', 'evaluacion', 'sintetico']
+# `deconv.plotting` is not imported here because it needs matplotlib (optional): `from deconv import plotting`
+__all__ = ['Reference', 'Cells', 'Metacells', 'methods', 'evaluation', 'synthetic']
