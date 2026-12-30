@@ -187,13 +187,12 @@ def test_bisque_needs_two_reference_samples(ref, mixture):
 
 
 def test_compare_keeps_estimate_when_order_metrics_fail(ref):
-    truth = evaluation.profile_mixtures(ref, n=5, noise=0.1)
-    ref.metacells = None
-    ref.groups = None
+    r = ref.replace(metacells=None, groups=None)     # copy: `ref` is session-scoped and shared
+    truth = evaluation.profile_mixtures(r, n=5, noise=0.1)
     order = evaluation.Benchmark('sections', truth.bulk, 'order',
                                  order={'series': list(truth.bulk.columns)})
     result = evaluation.compare({'nnls': methods.NNLS(genes='all')},
-                                [order, truth], ref, verbose=False)
+                                [order, truth], r, verbose=False)
     key = ('sections', 'nnls')
     assert key in result.estimates
     assert key in result.info
