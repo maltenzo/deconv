@@ -16,6 +16,15 @@ from deconv import genes as _genes
 MIN_CELLS = 200
 
 
+def _float_table(df, order):
+    """Copy of `df` as a single float64 block with a fixed memory layout. Sums and products can differ in the last
+    bit with the layout, so fixing it makes results independent of how the table was built (e.g. read from parquet,
+    which gives one block per column). `order` is the layout the methods already worked on (checked bit for bit
+    against 0.1.0), so results are unchanged."""
+    values = np.array(df.to_numpy(dtype=float), order=order, copy=True)
+    return pd.DataFrame(values, index=df.index, columns=df.columns, copy=False)
+
+
 @dataclass
 class Cells:
     """Per-cell counts (cells × genes, sparse), with cell type and sample. Used by Bisque and BayesPrism."""
@@ -48,6 +57,9 @@ class Metacells:
     meta: pd.DataFrame
     cpm: pd.DataFrame
     _incidence: dict = field(default_factory=dict, repr=False)
+
+    def __post_init__(self):
+        self.cpm = _float_table(self.cpm, 'C')
 
     @classmethod
     def build(cls, X, genes, cell_types, latent, cells_per_metacell=100, min_cells=MIN_CELLS, seed=0):
@@ -113,7 +125,7 @@ class Reference:
         if cpm_over not in ('common', 'all'):
             raise ValueError("cpm_over must be 'common' or 'all'")
         self.cpm_over = cpm_over
-        by_sample = by_sample.astype(float)
+        by_sample = _float_table(by_sample, 'F')
         by_sample.index = by_sample.index.set_names(['sample', 'cell_type'])
         self.by_sample = by_sample
         self.n_cells = pd.Series(n_cells, index=by_sample.index).astype(float)
