@@ -184,3 +184,20 @@ def test_bisque_needs_two_reference_samples(ref, mixture):
     ref1 = Reference.from_counts(c.X, c.genes, c.cell_type, None, keep_cells=True, min_cells=100)
     with pytest.raises(ValueError, match='reference'):
         methods.Bisque().estimate(ref1, mixture[0])
+
+
+def test_compare_keeps_estimate_when_order_metrics_fail(ref):
+    truth = evaluation.profile_mixtures(ref, n=5, noise=0.1)
+    ref.metacells = None
+    ref.groups = None
+    order = evaluation.Benchmark('sections', truth.bulk, 'order',
+                                 order={'series': list(truth.bulk.columns)})
+    result = evaluation.compare({'nnls': methods.NNLS(genes='all')},
+                                [order, truth], ref, verbose=False)
+    key = ('sections', 'nnls')
+    assert key in result.estimates
+    assert key in result.info
+    assert 'Metrics failed' in result.errors[key]
+    assert 'ValueError' in result.errors[key]
+    assert 'Traceback' in result.errors[key]
+    assert set(result.by_sample['benchmark']) == {truth.name}

@@ -48,7 +48,7 @@ def evaluate(est, info, benchmark, ref, error_types=()):
 
 def compare(methods, benchmarks, ref=None, error_types=(), verbose=True):
     """methods: {name: Method}; benchmarks: list of Benchmark; ref: default Reference (a benchmark may bring its own).
-    A method that fails on a benchmark (e.g. Bisque without cells) goes to `errors` and does not stop the comparison.
+    An estimate or metrics step that fails on a benchmark (e.g. Bisque without cells) goes to `errors` and does not stop the comparison.
     error_types: cell types whose signed error (estimate − truth) is reported in 'truth' benchmarks."""
     rows, ests, infos, errors = [], {}, {}, {}
     for bench in benchmarks:
@@ -66,7 +66,14 @@ def compare(methods, benchmarks, ref=None, error_types=(), verbose=True):
                 continue
             ests[(bench.name, name)] = est
             infos[(bench.name, name)] = dict(method.info_)
-            for f in evaluate(est, method.info_, bench, r, error_types):
+            try:
+                scores = evaluate(est, method.info_, bench, r, error_types)
+            except Exception:
+                errors[(bench.name, name)] = "Metrics failed:\n" + traceback.format_exc()
+                if verbose:
+                    print(f"  {bench.name} / {name}: ERROR computing metrics")
+                continue
+            for f in scores:
                 rows.append({'benchmark': bench.name, 'kind': bench.kind, 'method': name, **f})
             if verbose:
                 print(f"  {bench.name} / {name}: {time.time() - t0:.1f} s", flush=True)
