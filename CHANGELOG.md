@@ -9,7 +9,7 @@
   aliases. Numerical results are unchanged (checked exactly against the previous version on synthetic data).
   Main renames:
   - modules: `referencia` → `reference`, `metodos` → `methods` (`clasicos` → `classic`, `grafos` → `graphs`,
-    `plataforma` → `platform`), `evaluacion` → `evaluation` (`bancos` → `benchmarks`, `comparar` → `compare`,
+    `plataforma` → `platform_correction`), `evaluacion` → `evaluation` (`bancos` → `benchmarks`, `comparar` → `compare`,
     `metricas` → `metrics`, `simulacion` → `simulation`), `graficos` → `plotting`, `sintetico` → `synthetic`.
   - classes: `Referencia` → `Reference`, `Celulas` → `Cells`, `Metaceldas` → `Metacells`, `Metodo` → `Method`,
     `PorMuestra` → `PerSample`, `FactorGen` → `GeneFactor`, `MetaceldasGrafo` → `MetacellGraph`,

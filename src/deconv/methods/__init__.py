@@ -4,7 +4,7 @@ from deconv.methods.base import Method, PerSample
 from deconv.methods.bayesprism import BayesPrism
 from deconv.methods.classic import DWLS, NNLS, MuSiC
 from deconv.methods.graphs import ConfusablePairs, MetacellGraph, NeighborSamples, read_maturity, sample_laplacian
-from deconv.methods.platform import Bisque, DeMixSC, GeneFactor, discrepant_genes
+from deconv.methods.platform_correction import Bisque, DeMixSC, GeneFactor, discrepant_genes
 
 __all__ = ['Method', 'PerSample', 'NNLS', 'DWLS', 'MuSiC', 'Bisque', 'DeMixSC', 'GeneFactor', 'discrepant_genes',
            'MetacellGraph', 'ConfusablePairs', 'NeighborSamples', 'sample_laplacian', 'read_maturity',
