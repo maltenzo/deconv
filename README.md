@@ -1,5 +1,7 @@
 # deconv
 
+[![CI](https://github.com/maltenzo/deconv/actions/workflows/ci.yml/badge.svg)](https://github.com/maltenzo/deconv/actions/workflows/ci.yml)
+
 Bulk deconvolution with a single-cell reference: estimates what fraction of the RNA of a bulk sample comes from each
 cell type. It brings together, under a single interface, the methods we tested in the thesis (*Arabidopsis* root),
 plus benchmarks to compare them.
