@@ -1,7 +1,7 @@
 [project]
 name = "deconv"
 version = "0.1.0"
-description = "Deconvolución de bulk con una referencia unicelular: métodos clásicos, corrección de plataforma, grafos y evaluación"
+description = "Bulk deconvolution with a single-cell reference: classic methods, platform correction, graph methods and evaluation"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -15,11 +15,11 @@ dependencies = [
 
 [project.optional-dependencies]
 atlas = ["anndata>=0.12", "pyarrow>=17"]
-graficos = ["matplotlib>=3.8"]
+plotting = ["matplotlib>=3.8"]
 
 [dependency-groups]
 dev = ["pytest>=8"]
-ejemplos = ["matplotlib>=3.8", "jupyter-core", "ipykernel", "nbformat", "nbconvert", "nbclient"]
+examples = ["matplotlib>=3.8", "jupyter-core", "ipykernel", "nbformat", "nbconvert", "nbclient"]
 
 [build-system]
 requires = ["hatchling"]

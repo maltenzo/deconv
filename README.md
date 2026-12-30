@@ -1,158 +1,159 @@
 # deconv
 
-Deconvolución de bulk con una referencia unicelular: estima qué fracción del ARN de una muestra bulk viene de cada
-tipo celular. Junta en una sola interfaz los métodos que probamos en la tesis (raíz de *Arabidopsis*). Además trae
-bancos de prueba para compararlos.
+Bulk deconvolution with a single-cell reference: estimates what fraction of the RNA of a bulk sample comes from each
+cell type. It brings together, under a single interface, the methods we tested in the thesis (*Arabidopsis* root),
+plus benchmarks to compare them.
 
-## Instalar
+## Install
 
 ```bash
 git clone https://github.com/maltenzo/deconv && cd deconv
-uv sync --all-extras          # o: pip install -e ".[atlas,graficos]"
-uv run pytest                 # tests con un atlas sintético (segundos)
+uv sync --all-extras          # or: pip install -e ".[atlas,plotting]"
+uv run pytest                 # tests on a synthetic atlas (seconds)
 ```
 
-Desde otro proyecto: `uv add "deconv @ git+https://github.com/maltenzo/deconv"` (o `--editable` con una copia local).
+From another project: `uv add "deconv @ git+https://github.com/maltenzo/deconv"` (or `--editable` with a local copy).
 
-## Uso en 5 líneas
+## Usage in 5 lines
 
 ```python
-from deconv import Referencia, metodos, evaluacion
+from deconv import Reference, methods, evaluation
 
-ref = Referencia.desde_anndata(adata, tipo='celltype_fine', muestra='sample', guardar_celulas=True)
-est = metodos.NNLS().estimar(ref, bulk)      # bulk: genes × muestras → tipos × muestras (fracción de ARN)
-res = evaluacion.comparar(metodos.catalogo(), bancos, ref)
-res.resumen()                                 # métrica principal de cada banco, métodos en filas
+ref = Reference.from_anndata(adata, cell_type_key='celltype_fine', sample_key='sample', keep_cells=True)
+est = methods.NNLS().estimate(ref, bulk)     # bulk: genes × samples → cell types × samples (RNA fraction)
+res = evaluation.compare(methods.catalog(), benchmarks, ref)
+res.summary()                                 # main metric of each benchmark, methods in rows
 ```
 
-## Las piezas
+## The pieces
 
-### `Referencia`
+### `Reference`
 
-Guarda los conteos sumados por (muestra, tipo). Todo lo demás se calcula desde ahí: el perfil CPM por tipo, los UMIs
-medios por célula, la varianza entre muestras y los marcadores. Cada método la restringe sola a los genes que tiene
-en común con el bulk.
+Stores the counts summed per (sample, cell type). Everything else is computed from there: the CPM profile per cell
+type, the mean UMIs per cell, the between-sample variance and the markers. Each method restricts it to the genes it
+shares with the bulk on its own.
 
-| Constructor | Desde |
+| Constructor | From |
 |---|---|
-| `Referencia.desde_anndata(adata, tipo, muestra, capa='counts')` | un AnnData con conteos crudos |
-| `Referencia.desde_conteos(X, genes, tipos, muestras)` | una matriz células × genes |
-| `Referencia.desde_tabla(tabla)` | una tabla (muestra, tipo) × genes con columna `n_celulas` |
+| `Reference.from_anndata(adata, cell_type_key, sample_key, layer='counts')` | an AnnData with raw counts |
+| `Reference.from_counts(X, genes, cell_types, samples)` | a cells × genes matrix |
+| `Reference.from_table(table)` | a (sample, cell_type) × genes table with an `n_cells` column |
 
-Opcionales, según el método:
+Optional, depending on the method:
 
-- `celulas=Celulas(...)`: conteos por célula. Los usan Bisque y BayesPrism. Con `guardar_celulas=True` se guardan al
-  construir.
-- `metaceldas=Metaceldas(meta, cpm)`: grupos de ~100 células. Los usan los métodos de grafos. Se arman con
-  `Metaceldas.construir(X, genes, tipos, latente)`. Si `meta` tiene una columna `madurez`, se puede leer la madurez
-  del bulk.
-- `excluir`: genes que no se usan como marcadores (por ejemplo, los inducidos por la protoplastización).
-- `grupos`: tipo → tejido, para resumir resultados.
+- `cells=Cells(...)`: per-cell counts. Used by Bisque and BayesPrism. With `keep_cells=True` they are stored at
+  construction.
+- `metacells=Metacells(meta, cpm)`: groups of ~100 cells. Used by the graph methods. Built with
+  `Metacells.build(X, genes, cell_types, latent)`. If `meta` has a `maturity` column, the maturity of the bulk can be
+  read.
+- `exclude`: genes never used as markers (for example, those induced by protoplasting).
+- `groups`: cell type → tissue group, to summarise results.
 
-`ref.con_muestras([...])` arma una referencia sin las muestras de prueba.
+`ref.with_samples([...])` builds a reference without the test samples; `ref.replace(metacells=...)` returns a copy
+with some attribute changed.
 
-### Métodos (`deconv.metodos`)
+### Methods (`deconv.methods`)
 
-Todos tienen `estimar(ref, bulk)` y devuelven fracción de ARN (tipos × muestras). Después de correr, `metodo.info_`
-guarda lo que cada método expone: pesos, factores, aristas, iteraciones.
+All have `estimate(ref, bulk)` and return RNA fractions (cell types × samples). After running, `method.info_` holds
+whatever each method exposes: weights, factors, edges, iterations.
 
-| Método | Qué hace | Necesita | Origen en la tesis |
+| Method | What it does | Needs | Thesis origin |
 |---|---|---|---|
-| `NNLS(genes='marcadores'\|'expresados')` | NNLS con cada gen dividido por su media | — | 27, 29 |
-| `DWLS()` | mínimos cuadrados con pesos 1/(S·x)², acotados por estabilidad | — | 29 |
-| `MuSiC()` | NNLS ponderado por la varianza entre muestras de la referencia | ≥ 2 muestras en la ref | 29 |
-| `Bisque(transformar=True)` | lleva cada gen del bulk a la escala de la referencia; NNLS con suma 1 | `celulas`; ≥ 2 muestras bulk | 31 |
-| `DeMixSC(discrepantes=...)` | baja el peso de los genes discrepantes entre plataformas | genes discrepantes (`genes_discrepantes(a, b)`) | 31 |
-| `FactorGen(base=..., aprender_en=...)` | aprende un factor por gen y lo aplica antes de otro método | ≥ 2 muestras de la misma plataforma | 37 |
-| `MetaceldasGrafo(lam=1, genes='marcadores'\|'variables')` | un peso por metacelda, suavizado con el laplaciano del kNN. Para leer madurez, `genes='variables'` (ver abajo) | `metaceldas` | 32, 34, 36 |
-| `ParesConfundibles(gamma=1)` | achica el reparto dentro de pares de tipos que el NNLS confunde | — | 35 |
-| `MuestrasVecinas(mu=1, nivel='tipos'\|'metaceldas')` | todas las muestras juntas, vecinas parecidas (idea de CARD) | un orden o grafo entre muestras | 33 (prueba 4) |
-| `BayesPrism(comando=[...], rlib=...)` | el paquete de R original, por subprocess | `celulas`; R con BayesPrism | 29, 30 |
+| `NNLS(genes='markers'\|'expressed')` | NNLS with each gene divided by its mean | — | 27, 29 |
+| `DWLS()` | least squares with weights 1/(S·x)², capped for stability | — | 29 |
+| `MuSiC()` | NNLS weighted by the between-sample variance of the reference | ≥ 2 samples in the ref | 29 |
+| `Bisque(transform=True)` | maps each bulk gene to the scale of the reference; sum-to-one NNLS | `cells`; ≥ 2 bulk samples | 31 |
+| `DeMixSC(discrepant=...)` | down-weights genes that are discrepant between platforms | discrepant genes (`discrepant_genes(a, b)`) | 31 |
+| `GeneFactor(base=..., learn_on=...)` | learns one factor per gene and applies it before another method | ≥ 2 samples from the same platform | 37 |
+| `MetacellGraph(lam=1, genes='markers'\|'variable')` | one weight per metacell, smoothed with the kNN Laplacian. To read maturity, `genes='variable'` (see below) | `metacells` | 32, 34, 36 |
+| `ConfusablePairs(gamma=1)` | shrinks the split within pairs of cell types that NNLS confuses | — | 35 |
+| `NeighborSamples(mu=1, level='cell_types'\|'metacells')` | all samples together, neighbours alike (the idea behind CARD) | an order or graph between samples | 33 (test 4) |
+| `BayesPrism(command=[...], rlib=...)` | the original R package, through a subprocess | `cells`; R with BayesPrism | 29, 30 |
 
-`metodos.catalogo()` devuelve los métodos con la configuración de la tesis. `metodos.madurez_leida(pesos, madurez)`
-lee la madurez de cada muestra a partir de los pesos de las metaceldas.
+`methods.catalog()` returns the methods with the thesis configuration. `methods.read_maturity(weights, maturity)`
+reads the maturity of each sample from the metacell weights.
 
-**Para leer madurez, usar `MetaceldasGrafo(genes='variables')`**: los 3000 genes que más varían dentro de cada tipo
-entre sus metaceldas (`genes.variables_dentro`). Los marcadores de tipo casi no cambian con la madurez: en Brady el
-Spearman sube de 0.815 a 0.941 y desaparece la meseta de las secciones jóvenes; en el control simulado baja el error.
-No es el default porque empeora la estimación de tipos en un banco (GSE7636: 0.16 → 0.59). Experimentos 20 a 22 en la
-rama `programas-genes`.
+**To read maturity, use `MetacellGraph(genes='variable')`**: the 3000 genes that vary most within each cell type
+across its metacells (`genes.variable_within_types`). Cell-type markers barely change with maturity: on Brady the
+Spearman rises from 0.815 to 0.941 and the plateau of the young sections disappears; on the simulated control the
+error drops. It is not the default because it worsens the cell-type estimate on one benchmark (GSE7636: 0.16 → 0.59).
+Thesis experiments 20 to 22, branch `programas-genes`.
 
-### Evaluación (`deconv.evaluacion`)
+### Evaluation (`deconv.evaluation`)
 
-Un `Banco` es un bulk más lo que se sabe de él. Hay cuatro clases:
+A `Benchmark` is a bulk plus what is known about it. There are four kinds:
 
-| Clase | Qué se sabe | Métrica principal |
+| Kind | What is known | Main metric |
 |---|---|---|
-| `verdad` | la composición de cada muestra | RMSE (y Pearson, error por tipo) |
-| `esperado` | qué tejido debería dominar (FACS) | fracción en lo esperado |
-| `pares` | dos condiciones que no deberían cambiar la composición | suma de \|diferencias\| (ideal ≈ 0) |
-| `orden` | el orden de las muestras (secciones) | Spearman de la madurez leída |
+| `truth` | the composition of each sample | RMSE (plus Pearson, error per cell type) |
+| `expected` | which tissue should dominate (FACS) | fraction in the expected group |
+| `pairs` | two conditions that should not change the composition | sum of \|differences\| (ideally ≈ 0) |
+| `order` | the order of the samples (sections) | Spearman of the maturity readout |
 
-Bancos simulados con verdad conocida:
+Simulated benchmarks with known truth:
 
-- `mezclas_perfiles(ref)`: mezclas de los perfiles. Es el mejor caso.
-- `mezclas_celulas(ref, muestras_prueba)`: pseudobulk de células de muestras que quedan afuera de la referencia.
-- `secciones_madurez(ref)`: el control positivo para leer madurez, con mitades de metaceldas.
+- `profile_mixtures(ref)`: mixtures of the profiles. The best case.
+- `cell_mixtures(ref, test_samples)`: pseudobulk of cells from samples left out of the reference.
+- `maturity_sections(ref)`: the positive control for reading maturity, with halves of the metacells.
 
-`comparar(metodos, bancos, ref)` corre todo y devuelve `Resultados`. Ahí `.por_muestra` es la tabla larga y
-`.resumen()` la tabla corta. Un método que falla en un banco queda en `.errores` y no corta la comparación.
+`compare(methods, benchmarks, ref)` runs everything and returns `Results`. There, `.by_sample` is the long table and
+`.summary()` the short one. A method that fails on a benchmark goes to `.errors` and does not stop the comparison.
 
-### Gráficos (`deconv.graficos`)
+### Plotting (`deconv.plotting`)
 
-Un corte transversal esquemático de la raíz de *Arabidopsis*, con cada tejido coloreado por un valor (fracciones de
-deconvolución, log2FC, expresión). Necesita matplotlib: `pip install "deconv[graficos]"`.
+A schematic cross-section of the *Arabidopsis* root, with each tissue coloured by a value (deconvolution fractions,
+log2FC, expression). Needs matplotlib: `pip install "deconv[plotting]"`.
 
 ```python
-from deconv import graficos
+from deconv import plotting
 
-est = metodos.NNLS().estimar(ref, bulk)
-graficos.desde_estimacion(est)                                   # un corte por muestra, misma escala
-graficos.corte_raiz({"Cortex": 0.8, "Endodermis": 0.3}, ausentes=["Xylem Pole Pericycle"])
-graficos.paneles({"WT": dict_wt, "mutante": dict_mut}, etiqueta_barra="señal")
+est = methods.NNLS().estimate(ref, bulk)
+plotting.from_estimate(est)                                      # one section per sample, shared scale
+plotting.root_section({"Cortex": 0.8, "Endodermis": 0.3}, absent=["Xylem Pole Pericycle"])
+plotting.panels({"WT": dict_wt, "mutant": dict_mut}, colorbar_label="signal")
 ```
 
-Las claves son las etiquetas del atlas (`celltype_fine`). `ausentes` marca tejidos que no existen en la muestra
-(punteados). Es un esquema, no está a escala.
+Keys are the atlas labels (`celltype_fine`). `absent` marks tissues that do not exist in the sample (drawn dashed).
+It is a schematic, not to scale.
 
-### Datos de juguete (`deconv.sintetico`)
+### Toy data (`deconv.synthetic`)
 
-`sintetico.referencia()` arma un atlas inventado con los 12 tipos de la raíz y `sintetico.mezclas(ref)` un bulk con
-fracciones conocidas. Sirven para probar el paquete sin datos y son la base de los notebooks.
+`synthetic.reference()` builds a made-up atlas with the 12 root cell types and `synthetic.mixtures(ref)` a bulk with
+known fractions. They are useful to try the package without data and are the basis of the notebooks.
 
-## Ejemplos
+## Examples
 
-`examples/notebooks/` tiene tres notebooks con datos inventados, ejecutables sin bajar nada
-(`uv sync --group ejemplos && uv run jupyter lab`):
+`examples/notebooks/` has three notebooks with made-up data, runnable without downloading anything
+(`uv sync --group examples && uv run jupyter lab`):
 
-1. `01_inicio_rapido`: de un bulk a las fracciones por tipo, paso a paso.
-2. `02_comparar_metodos`: bancos, `comparar`, y cómo sumar un método propio.
-3. `03_corte_raiz`: dibujar los resultados sobre el corte de la raíz.
+1. `01_quickstart`: from a bulk to the per-cell-type fractions, step by step.
+2. `02_compare_methods`: benchmarks, `compare`, and how to add your own method.
+3. `03_root_section`: drawing results on the root cross-section.
 
-## Validación contra la tesis
+## Validation against the thesis
 
-Los métodos se validaron contra los números de la tesis (raíz de *Arabidopsis*, atlas de Shahan et al. 2022): coinciden
-exactos o a menos de 0.0005, salvo Bisque, donde el paquete corrige el paso a fracción de ARN. Los scripts de
-validación usan datos que no están en este repo.
+The methods were validated against the thesis numbers (*Arabidopsis* root, atlas of Shahan et al. 2022): they match
+exactly or within 0.0005, except Bisque, where the package fixes the conversion to RNA fraction. The validation
+scripts use data that are not in this repository.
 
-## Sumar un método
+## Adding a method
 
 ```python
-from deconv.metodos import PorMuestra
+from deconv.methods import PerSample
 
-class MiMetodo(PorMuestra):
-    nombre = 'mi_metodo'
-    genes = 'marcadores'                  # o 'expresados', 'todos', o una lista
+class MyMethod(PerSample):
+    name = 'my_method'
+    genes = 'markers'                     # or 'expressed', 'all', or a list
 
-    def _una(self, ref, b, genes):        # ref ya restringida al bulk; b = CPM de una muestra en `genes`
-        S = ref.cpm[genes].T.to_numpy()   # genes × tipos
+    def _estimate_one(self, ref, b, genes):   # ref already restricted to the bulk; b = CPM of one sample on `genes`
+        S = ref.cpm[genes].T.to_numpy()       # genes × cell types
         ...
-        return fracciones                 # array en el orden de ref.tipos
+        return fractions                      # array in the order of ref.cell_types
 ```
 
-Si el método necesita todas las muestras juntas, heredá de `Metodo` y definí `_estimar(ref, B, genes)`, que devuelve
-tipos × muestras.
+If the method needs all samples together, subclass `Method` and define `_estimate(ref, B, genes)`, which returns
+cell types × samples.
 
-## Licencia
+## Licence
 
-MIT. Ver `LICENSE`.
+MIT. See `LICENSE`.

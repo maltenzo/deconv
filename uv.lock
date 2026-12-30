@@ -314,7 +314,7 @@ atlas = [
     { name = "anndata" },
     { name = "pyarrow" },
 ]
-graficos = [
+plotting = [
     { name = "matplotlib" },
 ]
 
@@ -322,7 +322,7 @@ graficos = [
 dev = [
     { name = "pytest" },
 ]
-ejemplos = [
+examples = [
     { name = "ipykernel" },
     { name = "jupyter-core" },
     { name = "matplotlib" },
@@ -334,18 +334,18 @@ ejemplos = [
 [package.metadata]
 requires-dist = [
     { name = "anndata", marker = "extra == 'atlas'", specifier = ">=0.12" },
-    { name = "matplotlib", marker = "extra == 'graficos'", specifier = ">=3.8" },
+    { name = "matplotlib", marker = "extra == 'plotting'", specifier = ">=3.8" },
     { name = "numpy", specifier = ">=2.0" },
     { name = "pandas", specifier = ">=2.2,<3" },
     { name = "pyarrow", marker = "extra == 'atlas'", specifier = ">=17" },
     { name = "scikit-learn", specifier = ">=1.5" },
     { name = "scipy", specifier = ">=1.13" },
 ]
-provides-extras = ["atlas", "graficos"]
+provides-extras = ["atlas", "plotting"]
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest", specifier = ">=8" }]
-ejemplos = [
+examples = [
     { name = "ipykernel" },
     { name = "jupyter-core" },
     { name = "matplotlib", specifier = ">=3.8" },
