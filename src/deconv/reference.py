@@ -170,6 +170,24 @@ class Reference:
         s = adata.obs[sample_key].astype(str).to_numpy() if sample_key else None
         return cls.from_counts(X, adata.var_names, adata.obs[cell_type_key].astype(str).to_numpy(), s, **kw)
 
+    # --- on disk --------------------------------------------------------------------------------------------
+
+    def save(self, path, overwrite=False, provenance=None):
+        """Write the reference to the directory `path` (format in the README, "Saving and loading a reference"):
+        parquet tables, sparse cells and metadata.json, so that `Reference.load(path)` gives identical estimates.
+
+        A non-empty `path` is refused unless overwrite=True, and even then only a previously saved reference is
+        replaced (its own files; anything else in the directory is left alone). `provenance`: a JSON-serialisable
+        dict stored as is in metadata.json (e.g. the parameters the reference was built with)."""
+        from deconv import _reference_io
+        _reference_io.save(self, path, overwrite=overwrite, provenance=provenance)
+
+    @classmethod
+    def load(cls, path):
+        """Reference saved with `save`. Refuses a directory with missing files or written in a newer format."""
+        from deconv import _reference_io
+        return _reference_io.load(path)
+
     def _copy(self, by_sample, n_cells, **changes):
         kw = dict(exclude=self.exclude, min_cells=self.min_cells, cells=self.cells,
                   metacells=self.metacells, groups=self.groups, cpm_over=self.cpm_over, _umis=self._umis)
