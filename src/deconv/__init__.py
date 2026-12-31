@@ -10,6 +10,6 @@
 from deconv import evaluation, methods, synthetic
 from deconv.reference import Cells, Metacells, Reference
 
-__version__ = '0.1.0'
+__version__ = '0.2.0'
 # `deconv.plotting` is not imported here because it needs matplotlib (optional): `from deconv import plotting`
 __all__ = ['Reference', 'Cells', 'Metacells', 'methods', 'evaluation', 'synthetic']

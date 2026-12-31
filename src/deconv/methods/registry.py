@@ -192,7 +192,7 @@ _SPECS = [
                requires=Requirements(cells=True, external=('Rscript', 'BayesPrism (R package)')),
                in_default_catalog=False,
                notes="Not in catalog() unless with_bayesprism=True. Needs Rscript with BayesPrism installed, e.g. "
-                     "the Apptainer image in container/ (parameters command and rlib)."),
+                     "the image ghcr.io/maltenzo/deconv (container/README.md), or see the parameters command and rlib."),
 ]
 REGISTRY = {s.name: s for s in _SPECS}
 

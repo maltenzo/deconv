@@ -1,6 +1,7 @@
 # BayesPrism (Chu et al. 2022, Nat Cancer) called from deconv.methods.BayesPrism.
 # Usage: Rscript bayesprism.R <dir> <rlib> <n_cores>
-# <dir> holds sc.mtx (cells x genes), genes.csv, cell_types.csv and bulk.csv (samples x genes); writes theta.csv.
+# <dir> holds sc.mtx (cells x genes), genes.csv, cell_types.csv and bulk.csv (samples x genes); writes theta.csv and
+# n_genes.txt (how many genes were passed to BayesPrism).
 # No cell states (state = cell type), no "malignant" type; mitochondrial and chloroplast genes (ATMG/ATCG) and genes
 # without counts in the reference are dropped. Final theta per cell type = fraction of reads (RNA) of each type.
 args <- commandArgs(trailingOnly = TRUE)
@@ -24,4 +25,5 @@ p <- new.prism(reference = as.matrix(x[, genes]), mixture = bk[, genes, drop = F
 res <- run.prism(prism = p, n.cores = n_cores)
 theta <- get.fraction(bp = res, which.theta = "final", state.or.type = "type")
 write.csv(theta, file.path(d, "theta.csv"))
+writeLines(as.character(length(genes)), file.path(d, "n_genes.txt"))
 cat(nrow(theta), "samples x", ncol(theta), "cell types,", length(genes), "genes\n")
