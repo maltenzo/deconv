@@ -16,13 +16,15 @@ from deconv import genes as _genes
 MIN_CELLS = 200
 
 
-def _float_table(df, order):
+def _float_table(df, order, copy=True):
     """Copy of `df` as a single float64 block with a fixed memory layout. Sums and products can differ in the last
     bit with the layout, so fixing it makes results independent of how the table was built (e.g. read from parquet,
     which gives one block per column). `order` is the layout the methods already worked on, so results for tables
     pandas holds as a single block are bit for bit those of 0.1.0; tables built column by column, or mixing int and
-    float columns, may differ from 0.1.0 by about 1e-16 to 1e-13."""
-    values = np.array(df.to_numpy(dtype=float), order=order, copy=True)
+    float columns, may differ from 0.1.0 by about 1e-16 to 1e-13. With copy=False a table that already is a single
+    float64 block in `order` is kept as is (shares memory with `df`) instead of copied."""
+    values = df.to_numpy(dtype=float)
+    values = np.array(values, order=order, copy=True) if copy else np.asarray(values, order=order)
     return pd.DataFrame(values, index=df.index, columns=df.columns, copy=False)
 
 
@@ -60,7 +62,7 @@ class Metacells:
     _incidence: dict = field(default_factory=dict, repr=False)
 
     def __post_init__(self):
-        self.cpm = _float_table(self.cpm, 'C')
+        self.cpm = _float_table(self.cpm, 'C', copy=False)
 
     @classmethod
     def build(cls, X, genes, cell_types, latent, cells_per_metacell=100, min_cells=MIN_CELLS, seed=0):
@@ -177,8 +179,11 @@ class Reference:
         """Write the reference to the directory `path` (format in the README, "Saving and loading a reference"):
         parquet tables, sparse cells and metadata.json, so that `Reference.load(path)` gives identical estimates.
 
-        A non-empty `path` is refused unless overwrite=True, and even then only a previously saved reference is
-        replaced (its own files; anything else in the directory is left alone). `provenance`: a JSON-serialisable
+        A non-empty `path` is refused unless overwrite=True. Even then only a saved reference is replaced: a
+        directory with metadata.json, or one holding nothing but reference entries (what a save that failed halfway
+        leaves, so it can be recovered; a directory of user files that happen to have those names would be
+        replaced too). Only save's own files are removed, anything else is left alone, and with overwrite=True a
+        `path` that is itself a symlink is refused, so a Nextflow-staged input is never rewritten. `provenance`: a JSON-serialisable
         dict stored as is in metadata.json (e.g. the parameters the reference was built with)."""
         from deconv import _reference_io
         _reference_io.save(self, path, overwrite=overwrite, provenance=provenance)

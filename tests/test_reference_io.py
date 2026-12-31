@@ -294,3 +294,17 @@ def test_has_cells_must_be_boolean(full, tmp_path):
         f.write_text(json.dumps(meta | {k: 'false'}))
         with pytest.raises(ValueError, match=k):
             Reference.load(d)
+
+
+def test_loaded_tables_keep_their_memory_layout(full, tmp_path):
+    # read straight into the layout the tables are kept in: no extra copy on load, and the wide tables are read
+    # a few columns at a time (chunk=7 here, so several chunks)
+    from deconv import _reference_io
+    full.save(tmp_path / 'ref')
+    r = Reference.load(tmp_path / 'ref')
+    assert r.by_sample.to_numpy().flags.f_contiguous
+    assert r.metacells.cpm.to_numpy().flags.c_contiguous
+    _, genes, values = _reference_io._read_wide(tmp_path / 'ref' / 'metacells' / 'cpm.parquet', ['metacell'],
+                                                order='C', chunk=7)
+    assert values.flags.c_contiguous
+    np.testing.assert_array_equal(values, full.metacells.cpm[genes].to_numpy())

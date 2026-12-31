@@ -73,17 +73,24 @@ def _wide_table(keys, table):
     return pa.Table.from_arrays(cols, names=list(keys) + list(table.columns))
 
 
-def _read_wide(path, keys):
-    """(key columns as a DataFrame, genes, float64 values rows × genes) of a table written from _wide_table."""
+def _read_wide(path, keys, order='F', chunk=2000):
+    """(key columns as a DataFrame, genes, float64 values rows × genes in memory `order`) of a table written from
+    _wide_table. `order` is the layout the table will be kept in (see reference._float_table), so it is not copied
+    again. Gene columns are read `chunk` at a time, so the peak memory stays near one copy of the values instead of
+    the whole pyarrow table plus the array."""
     import pyarrow.parquet as pq
-    t = pq.read_table(path)
-    names = t.column_names
+    f = pq.ParquetFile(path)
+    names = f.schema_arrow.names
     if names[:len(keys)] != list(keys):
         raise ValueError(f"{path}: the first columns should be {list(keys)}, found {names[:len(keys)]}")
-    values = np.empty((t.num_rows, len(names) - len(keys)), order='F')
-    for j, c in enumerate(t.columns[len(keys):]):
-        values[:, j] = c.to_numpy()
-    return t.select(list(keys)).to_pandas(), pd.Index(names[len(keys):], dtype=object), values
+    genes = names[len(keys):]
+    values = np.empty((f.metadata.num_rows, len(genes)), order=order)
+    for start in range(0, len(genes), chunk):
+        t = f.read(columns=genes[start:start + chunk])
+        for j, c in enumerate(t.columns, start):
+            values[:, j] = c.to_numpy()
+        del t
+    return f.read(columns=list(keys)).to_pandas(), pd.Index(genes, dtype=object), values
 
 
 # files save() writes inside each subdirectory: the only ones overwrite=True removes there
@@ -95,8 +102,8 @@ def _prepare_dir(path, overwrite):
 
     Only what save() itself writes is removed, and nothing is removed unless all of it can be: a directory holding
     anything else (a stray file inside cells/, a subdirectory) is refused untouched. Symlinks are never followed:
-    an entry that is a symlink is removed as a link, and a `path` that is itself a symlink (a Nextflow-staged input,
-    whose target is another task's output) is refused. A directory holding only reference entries but no
+    an entry that is a symlink is removed as a link, and with overwrite=True a `path` that is itself a symlink (a
+    Nextflow-staged input, whose target is another task's output) is refused. A directory holding only reference entries but no
     metadata.json (a save that failed halfway) can be overwritten, so that state is recoverable."""
     if path.is_symlink() and overwrite:
         raise FileExistsError(f"{path} is a symlink; overwrite=True would change the directory it points to. "
@@ -256,7 +263,7 @@ def load(path):
                       obs['cell_type'].to_numpy(), obs['sample'].to_numpy())
     if meta['has_metacells']:
         m = _read_parquet(path / METACELLS / MC_META).set_index('metacell').rename_axis(None)
-        keys, genes, values = _read_wide(path / METACELLS / MC_CPM, ['metacell'])
+        keys, genes, values = _read_wide(path / METACELLS / MC_CPM, ['metacell'], order='C')
         cpm = pd.DataFrame(values, index=pd.Index(keys['metacell']).rename(None), columns=genes, copy=False)
         metacells = Metacells(m, cpm)
     groups = meta['groups']

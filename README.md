@@ -87,9 +87,10 @@ previously saved reference as it was. Names that look like numbers (`0001`, `1e5
 `metacells/` only their own files); anything else at the top of the directory is left alone. It refuses, before
 deleting anything, a directory that has no `metadata.json` and holds other entries, or whose `cells/` or
 `metacells/` holds something `save` did not write. Symlinks are never followed: a symlinked entry is removed as a
-link, and a `path` that is itself a symlink (as Nextflow stages inputs) is refused, so a task never rewrites another
-task's output; save to a new directory instead. A directory left by a save that failed halfway (reference files but
-no `metadata.json`) can be overwritten. Not saved: the index names of `metacells.meta`/`cpm`, the name of the
+link, and with `overwrite=True` a `path` that is itself a symlink (as Nextflow stages inputs) is refused, so a task
+never rewrites another task's output; save to a new directory instead. (With `overwrite=False` an empty directory
+behind a symlink is written to, like any empty directory.) A directory left by a save that failed halfway (reference files but
+no `metadata.json`) can be overwritten; so can a directory of other files that happen to have only those names. Not saved: the index names of `metacells.meta`/`cpm`, the name of the
 `n_cells` series and the caches (`_incidence`, memoised profiles).
 
 **Format version.** `format_version` is 1. It goes up whenever a change would make older versions of `deconv`
