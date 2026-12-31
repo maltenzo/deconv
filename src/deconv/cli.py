@@ -110,7 +110,10 @@ def _keys_file(path):
         raise BadInput(f"{path}: the keys file needs `counts_layer` (the layer with the raw counts, or null for .X)")
     if keys['counts_layer'] is not None and not isinstance(keys['counts_layer'], str):
         raise BadInput(f"{path}: `counts_layer` must be a layer name or null (for .X)")
-    unknown = sorted(set(keys) - {'cell_type_key', 'sample_key', 'counts_layer', 'latent_key', 'maturity_key'})
+    if not isinstance(keys.get('allow_non_integer', False), bool):
+        raise BadInput(f"{path}: `allow_non_integer` must be true or false")
+    unknown = sorted(set(keys) - {'cell_type_key', 'sample_key', 'counts_layer', 'latent_key', 'maturity_key',
+                                  'allow_non_integer'})
     if unknown:
         raise BadInput(f"{path}: unknown key(s) {unknown}")
     return keys
@@ -218,6 +221,7 @@ def _cmd_validate(args):
 
     with _files.Atlas(args.reference) as atlas:
         atlas.check(keys['cell_type_key'], keys['sample_key'], keys['counts_layer'] or None, keys.get('latent_key'))
+        atlas.check_counts(keys['counts_layer'] or None, keys.get('allow_non_integer', False))
         atlas.warn_keys(keys['cell_type_key'], keys['sample_key'])
         label_ref = _label_reference(atlas, keys['cell_type_key'], keys['sample_key'], args.min_cells, groups)
 
@@ -307,6 +311,7 @@ def _cmd_build_reference(args):
     layer = None if args.layer in (None, '', 'X') else args.layer
     with _files.Atlas(args.atlas) as atlas:
         atlas.check(args.cell_type_key, args.sample_key, layer)
+        atlas.check_counts(layer, args.allow_non_integer)
         atlas.warn_keys(args.cell_type_key, args.sample_key)
         cell_type = atlas.labels(args.cell_type_key)
         sample = atlas.labels(args.sample_key)
@@ -320,7 +325,7 @@ def _cmd_build_reference(args):
         ref = ref.replace(cells=Cells(X, genes, cell_type, sample).subsample(args.cells_per_type, args.seed))
     provenance = {'command': 'build-reference', 'deconv_version': _version(), 'atlas': str(args.atlas),
                   'cell_type_key': args.cell_type_key, 'sample_key': args.sample_key, 'layer': layer,
-                  'min_cells': args.min_cells, 'cells_per_type': args.cells_per_type,
+                  'allow_non_integer': args.allow_non_integer, 'min_cells': args.min_cells, 'cells_per_type': args.cells_per_type,
                   'exclude_genes': args.exclude_genes, 'groups': args.groups, 'cpm_over': args.cpm_over,
                   'seed': args.seed}
     ref.save(args.out, provenance=provenance)
@@ -358,12 +363,17 @@ def _cmd_metacells(args):
     sample_key = args.sample_key or built.get('sample_key')
     layer = args.layer if args.layer is not None else built.get('layer', 'counts')
     layer = None if layer in ('', 'X') else layer
+    # like the layer, the escape defaults to the one the reference was built with (only if the layer is the same)
+    allow = args.allow_non_integer
+    if allow is None:
+        allow = bool(built.get('allow_non_integer', False)) and layer == built.get('layer', 'counts')
     if not cell_type_key or not sample_key:
         raise BadInput(f"{src}: the reference does not record the atlas keys it was built with; pass "
                        "--cell-type-key and --sample-key")
     ref = _load_reference(src)
     with _files.Atlas(args.atlas) as atlas:
         atlas.check(cell_type_key, sample_key, layer, args.latent_key)
+        atlas.check_counts(layer, allow)
         atlas.warn_keys(cell_type_key, sample_key)
         if args.maturity_key and args.maturity_key not in atlas.obs.columns:
             raise BadInput(f"{args.atlas}: obs has no column {args.maturity_key!r} (--maturity-key)")
@@ -391,7 +401,8 @@ def _cmd_metacells(args):
     provenance['metacells'] = {'command': 'metacells', 'deconv_version': _version(), 'atlas': str(args.atlas),
                                'latent_key': args.latent_key, 'cells_per_metacell': args.cells_per_metacell,
                                'maturity_key': args.maturity_key, 'cell_type_key': cell_type_key,
-                               'sample_key': sample_key, 'layer': layer, 'seed': args.seed,
+                               'sample_key': sample_key, 'layer': layer, 'allow_non_integer': allow,
+                               'seed': args.seed,
                                'samples': [str(s) for s in ref.samples]}
     ref.replace(metacells=mc).save(out, provenance=provenance)
     return EXIT_OK
@@ -926,12 +937,14 @@ def build_parser():
     v = cmd('validate', _cmd_validate, 'check the samplesheet, bulks, ground truths and atlas',
             'Check every input before any heavy work: counts tables, ground-truth files (columns, samples, labels '
             'against the atlas and the groups), platform annotations and the atlas metadata (read without '
-            'loading its counts). Writes the samplesheet with absolute paths and a manifest of every input file.')
+            'loading its counts; a sample of the counts layer is checked, as in build-reference). Writes the '
+            'samplesheet with absolute paths and a manifest of every input file.')
     v.add_argument('--samplesheet', required=True, help='CSV/TSV with bulk_id, counts and optionally platform, '
                    'gene_id_type, benchmark_kind, truth')
     v.add_argument('--reference', required=True, help='the .h5ad atlas')
     v.add_argument('--keys', required=True, help='JSON with cell_type_key, sample_key, counts_layer (required; '
-                   'null for .X) and optionally latent_key and maturity_key')
+                   'null for .X) and optionally latent_key, maturity_key and allow_non_integer (true or false, '
+                   'as --allow-non-integer of build-reference)')
     v.add_argument('--groups', help='table cell_type, group (to check the groups of expected ground truths)')
     v.add_argument('--platform-annotations', help='table platform, annotation (path to a probe, gene table)')
     v.add_argument('--min-cells', type=int, default=200, help='only to warn about ground-truth cell types the '
@@ -947,7 +960,11 @@ def build_parser():
     b.add_argument('--atlas', required=True, help='the .h5ad atlas')
     b.add_argument('--cell-type-key', required=True, help='obs column with the cell type')
     b.add_argument('--sample-key', required=True, help='obs column with the sample')
-    b.add_argument('--layer', default='counts', help="layer with the raw counts ('X' for .X; default counts)")
+    b.add_argument('--layer', default='counts', help="layer with the raw counts ('X' for .X; default counts). A "
+                   "sample of it is checked: negative values, or non-integer values all <= 30 (log-normalised), "
+                   "are bad input; other non-integer values warn")
+    b.add_argument('--allow-non-integer', action='store_true', help='accept non-integer values all <= 30 (they '
+                   'warn): ambient-corrected counts of a shallow atlas. Negative values are always refused')
     b.add_argument('--min-cells', type=int, default=200, help='cells a cell type needs to be kept (default 200)')
     b.add_argument('--cells-per-type', type=int, default=0, help='cells kept per type for the methods that need '
                    'cells (0 = none; default 0)')
@@ -970,7 +987,10 @@ def build_parser():
                     "'maturity'")
     mc.add_argument('--cell-type-key', help='default: the one the reference was built with')
     mc.add_argument('--sample-key', help='default: the one the reference was built with')
-    mc.add_argument('--layer', help='default: the one the reference was built with')
+    mc.add_argument('--layer', help='default: the one the reference was built with (checked as in '
+                    'build-reference)')
+    mc.add_argument('--allow-non-integer', action='store_true', default=None, help='as in build-reference '
+                    '(default: as the reference was built, when the layer is the same)')
     mc.add_argument('--seed', type=int, default=0, help='seed of the k-means (default 0)')
     mc.add_argument('--out', required=True, help='new directory (e.g. reference_mc/)')
 

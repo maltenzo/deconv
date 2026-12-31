@@ -40,6 +40,13 @@
 - `synthetic.atlas()`: the cells of `synthetic.reference()` as an AnnData, with a latent space and a maturity per
   cell, to try the command line.
 - `Metacells.build(..., maturity=values)` adds a `maturity` column to the metacells, the mean over their cells.
+- The atlas counts are checked (EDITH#40): `validate`, `build-reference` and `metacells` read a sample of the
+  chosen matrix (the first 100,000 stored values of a sparse layer, or the first 1,000 rows of a dense one) and
+  refuse negative values, and non-integer values whose sampled maximum is ≤ 30 (log-normalised), with a message
+  that says to give the raw-counts layer. `--allow-non-integer` (`allow_non_integer` in the keys file of
+  `validate`) turns the second into a warning and is recorded in `provenance`; `metacells` inherits it from the
+  reference when the layer is the same. Other non-integer values (ambient-corrected counts) warn.
+  `Reference.from_anndata` checks the same sample: negative values raise, non-integer values warn.
 
 ### Changed
 

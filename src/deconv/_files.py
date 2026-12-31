@@ -118,6 +118,57 @@ def check_bulk_values(bulk, where, over='all its genes'):
                       "log-transformed; give linear values (counts, TPM or non-log intensities)", stacklevel=2)
 
 
+# Atlas counts are checked on a sample (see `Atlas.check_counts`): the first SPARSE_SAMPLE stored values of a
+# sparse matrix, or the first DENSE_ROWS rows of a dense one. A sample that is all <= LOG_MAX with some non-integer
+# values looks log-normalised (the threshold of `check_bulk_values`).
+SPARSE_SAMPLE, DENSE_ROWS, LOG_MAX = 100_000, 1_000, 30
+
+COUNTS_HINT = "give the raw-counts layer (`counts_layer` in the keys file, `--layer` in the commands)"
+ALLOW_HINT = ("if these are ambient-corrected counts of a shallow atlas, allow them with --allow-non-integer "
+              "(`allow_non_integer: true` in the keys file)")
+ALLOWED = "used as counts because non-integer values are allowed (--allow-non-integer)"
+
+
+def check_count_values(v, where, allow_non_integer=False, hint=COUNTS_HINT, allow_hint=ALLOW_HINT,
+                       allowed=ALLOWED):
+    """The policy for single-cell counts, on a sample `v` of the values of a counts matrix: values that are not
+    finite or negative are refused (ValueError); values that look log-normalised (all <= LOG_MAX, some not
+    integers) are refused unless `allow_non_integer`, then they warn; other non-integer values (ambient-corrected
+    counts, e.g. SoupX with roundToInt=FALSE or DecontX) warn. Returns True if the sample has non-integer values."""
+    v = np.asarray(v).ravel()
+    if v.dtype.kind not in 'biuf':
+        raise ValueError(f"{where} is not numeric (dtype {v.dtype}); {hint}")
+    if not v.size:
+        return False
+    if v.dtype.kind == 'f' and not np.isfinite(v).all():
+        raise ValueError(f"{where} has values that are not finite (NaN or infinite); {hint}")
+    if v.dtype.kind in 'if' and v.min() < 0:
+        raise ValueError(f"{where} has negative values (minimum {v.min():g}), so it is not counts; {hint}")
+    if v.dtype.kind != 'f' or np.allclose(v, np.round(v)):
+        return False
+    vmax = float(v.max())
+    n_frac = int(np.count_nonzero(~np.isclose(v, np.round(v))))
+    what = f"{n_frac:,} of the {v.size:,} values sampled are not integers"
+    if vmax <= LOG_MAX:
+        msg = (f"{where} looks log-normalised: {what} and the largest is {vmax:g} (<= {LOG_MAX})")
+        if not allow_non_integer:
+            raise ValueError(f"{msg}; {hint}, or {allow_hint}")
+        warnings.warn(f"{msg}; {allowed}", stacklevel=2)
+    else:
+        warnings.warn(f"{where}: {what} (largest {vmax:g}); fine for ambient-corrected counts (SoupX, DecontX), "
+                      f"but if this is normalised data, {hint}", stacklevel=2)
+    return True
+
+
+def sample_counts(X):
+    """The sample of `check_count_values` from an in-memory (or backed) cells × genes matrix."""
+    from scipy.sparse import issparse
+    if issparse(X):
+        return np.asarray(X.data[:SPARSE_SAMPLE])
+    S = X[:DENSE_ROWS]
+    return np.asarray(S.data[:SPARSE_SAMPLE]) if issparse(S) else np.asarray(S)
+
+
 def _cell(x):
     if isinstance(x, (bool, np.bool_)):
         return 'true' if x else 'false'
@@ -242,6 +293,35 @@ class Atlas:
             if why:
                 warnings.warn(f"{self.path}: obs[{k!r}] does not look like labels: {'; '.join(why)}; each value "
                               "becomes a cell type or a sample", stacklevel=2)
+
+    def _counts_node(self, layer):
+        return self._f['X'] if layer is None else self._f['layers'][layer]
+
+    def sample_counts(self, layer):
+        """A cheap sample of the counts matrix (`layer`, or .X when None), one contiguous h5py read and never the
+        whole matrix: the first SPARSE_SAMPLE stored values of a sparse matrix (CSR or CSC, anndata's group with
+        data, indices and indptr), or the first DENSE_ROWS rows of a dense one."""
+        import h5py
+        node = self._counts_node(layer)
+        where = self.describe_layer(layer)
+        if isinstance(node, h5py.Dataset):
+            if node.ndim != 2:
+                raise ValueError(f"{self.path}: {where} is not a cells × genes matrix (shape {node.shape})")
+            return node[:DENSE_ROWS]
+        if isinstance(node, h5py.Group) and isinstance(node.get('data'), h5py.Dataset):
+            return node['data'][:SPARSE_SAMPLE]
+        enc = node.attrs.get('encoding-type', 'unknown')
+        raise ValueError(f"{self.path}: {where} is not a dense or sparse (CSR or CSC) matrix (encoding {enc!r})")
+
+    @staticmethod
+    def describe_layer(layer):
+        return '.X' if layer is None else f"layer {layer!r}"
+
+    def check_counts(self, layer, allow_non_integer=False):
+        """The counts policy of `check_count_values` on `sample_counts(layer)`. Returns True if the sample has
+        non-integer values."""
+        v = self.sample_counts(layer)
+        return check_count_values(v, f"{self.path}: {self.describe_layer(layer)}", allow_non_integer)
 
     def labels(self, key):
         return self.obs[key].astype(str).to_numpy()

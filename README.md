@@ -37,7 +37,7 @@ shares with the bulk on its own.
 
 | Constructor | From |
 |---|---|
-| `Reference.from_anndata(adata, cell_type_key, sample_key, layer='counts')` | an AnnData with raw counts |
+| `Reference.from_anndata(adata, cell_type_key, sample_key, layer='counts')` | an AnnData with raw counts (a sample is checked as in the command line: negative values raise, non-integer values warn) |
 | `Reference.from_counts(X, genes, cell_types, samples)` | a cells × genes matrix |
 | `Reference.from_table(table)` | a (sample, cell_type) × genes table with an `n_cells` column |
 
@@ -188,7 +188,7 @@ deconv --version
 |---|---|
 | 0 | done |
 | 1 | an optional dependency is missing (anndata for `.h5ad` files, matplotlib for `plot`), or an unexpected error: a bug, reported as "unexpected error, please report it" with its traceback |
-| 2 | bad input: a missing or unreadable file (permissions, a directory instead of a file), a missing column, a wrong format, negative or all-zero bulk values, a ground-truth label the reference lacks, no shared genes, an unknown method or parameter, an output that would overwrite something. The message says what to fix and names the file. (Errors the library raises as `ValueError` count as bad input.) |
+| 2 | bad input: a missing or unreadable file (permissions, a directory instead of a file), a missing column, a wrong format, negative or all-zero bulk values, an atlas counts layer that is not counts (negative or log-normalised values), a ground-truth label the reference lacks, no shared genes, an unknown method or parameter, an output that would overwrite something. The message says what to fix and names the file. (Errors the library raises as `ValueError` count as bad input.) |
 | 3 | the method is not applicable to this input (it needs cells, metacells, more samples, more cell types…) |
 | 4 | the method failed while running |
 
@@ -208,6 +208,21 @@ column per sample. A counts table has the gene (or probe) IDs in its first colum
 of numbers per sample, linear (counts, TPM or non-log intensities): missing and negative values are refused, a
 sample that sums to 0 is refused, and values that look log-transformed (all ≤ 30, some not integers) warn.
 
+**The atlas** is an `.h5ad` with the raw counts of each cell in a layer (`--layer`, `counts_layer` in the keys
+file), or in `.X`. Many atlases keep log-normalised values in `.X` and the counts in a layer, and a reference built
+from log values gives wrong estimates, so `validate`, `build-reference` and `metacells` check a sample of the
+chosen matrix without loading it (one read: the first 100,000 stored values of a sparse layer, CSR or CSC, or the
+first 1,000 rows of a dense one):
+
+- negative or non-finite values are bad input (exit 2), always;
+- non-integer values whose sampled maximum is ≤ 30 look log-normalised and are bad input (exit 2): the message
+  names the layer and says to give the raw-counts one. `--allow-non-integer` (`allow_non_integer: true` in the keys
+  file of `validate`) turns this into a warning, for the ambient-corrected counts of a shallow atlas;
+- other non-integer values only warn: ambient-corrected counts (SoupX `adjustCounts` with `roundToInt=FALSE`,
+  DecontX) are legitimately non-integer.
+
+The sample is a check, not a proof: a layer whose first values are counts and the rest are not is not caught.
+
 #### `validate`
 
 Checks the inputs before any heavy work: every counts table can be read (unique sample names, numbers only, the
@@ -218,14 +233,15 @@ spellings, and cell types with fewer than `--min-cells` cells only warn); each p
 `--platform-annotations` has an annotation with columns `probe` and `gene`; no `bulk_id` is `simulated_profiles`
 or `simulated_cells`; and the atlas has the counts layer, the obs columns and `obsm[latent_key]`. An obs key column
 that does not look like labels (numeric, with missing values, or with more than 1,000 values) warns; so do
-`build-reference` and `metacells`. Only the atlas metadata is read, not its counts. The samplesheet written to `--out`
+`build-reference` and `metacells`. Only the atlas metadata is read, and a sample of its counts layer, checked as
+in "The atlas" above. The samplesheet written to `--out`
 has the six columns, the optional ones added empty when missing.
 
 | Option | |
 |---|---|
 | `--samplesheet` | columns `bulk_id`, `counts`, and optionally `platform`, `gene_id_type`, `benchmark_kind`, `truth` |
 | `--reference` | the `.h5ad` atlas |
-| `--keys` | JSON: `cell_type_key`, `sample_key`, `counts_layer` (required: a layer name, or `null` for `.X`), optionally `latent_key` and `maturity_key` |
+| `--keys` | JSON: `cell_type_key`, `sample_key`, `counts_layer` (required: a layer name, or `null` for `.X`), optionally `latent_key`, `maturity_key` and `allow_non_integer` (`true` or `false`, default `false`: as `--allow-non-integer` of `build-reference`) |
 | `--groups` | optional table `cell_type`, `group` |
 | `--platform-annotations` | optional table `platform`, `annotation` (path of a `probe`, `gene` table) |
 | `--min-cells` | default 200; only for the warning above |
@@ -239,7 +255,8 @@ Sums the counts of the atlas per (sample, cell type) and saves the reference wit
 (which must not exist or be empty), plus `reference_summary.tsv` (next to `--out`, or `--summary`): one row per
 cell type with `cell_type`, `n_cells`, `n_samples`, `rna_fraction` (share of the atlas's UMIs) and `kept`
 (`true` if it has at least `--min-cells` cells). Options: `--atlas`, `--cell-type-key`, `--sample-key`, `--layer`
-(default `counts`; `X` for `.X`), `--min-cells` (200), `--cells-per-type` (cells kept per type for the methods that
+(default `counts`; `X` for `.X`; checked as in "The atlas" above), `--allow-non-integer` (accept log-like
+non-integer values with a warning; recorded as `allow_non_integer` in `provenance`), `--min-cells` (200), `--cells-per-type` (cells kept per type for the methods that
 need cells, drawn with `--seed`; 0, the default, keeps none), `--exclude-genes` (table with a `gene` column: never
 markers), `--groups` (table `cell_type`, `group`), `--cpm-over` (`common` or `all`), `--seed`. The parameters go to
 `provenance` in `metadata.json`.
@@ -251,8 +268,9 @@ Builds metacells from the atlas cells of the reference's samples and kept cell t
 with them to a **new** directory `--out`, which must be outside the input reference (also through a link: a staged
 input is compared by its target); the input reference is never written to. With `--maturity-key` (an obs
 column) each metacell gets the mean maturity of its cells. The atlas keys and layer default to those the reference
-was built with; the atlas must give the same cells per (sample, cell type) as the reference. The reference's
-`provenance` is kept, with these parameters added under `metacells`.
+was built with, and so does `--allow-non-integer` when the layer is the same; the layer is checked as in "The
+atlas" above. The atlas must give the same cells per (sample, cell type) as the reference. The reference's
+`provenance` is kept, with these parameters added under `metacells` (`allow_non_integer` among them).
 
 #### `prepare-bulk`
 
