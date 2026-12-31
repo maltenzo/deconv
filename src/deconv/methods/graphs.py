@@ -9,7 +9,7 @@ from scipy.optimize import nnls
 
 from deconv import genes as _genes
 from deconv import solvers
-from deconv.methods.base import Method
+from deconv.methods.base import Method, NotApplicable
 
 
 def _weights_to_types(W, meta, cell_types):
@@ -22,7 +22,7 @@ def _metacell_system(ref, B, genes, k):
     """X (genes × metacells) and b with each gene divided by its mean across metacells, Laplacian and λ scale."""
     mc = ref.metacells
     if mc is None:
-        raise ValueError("this method needs ref.metacells")
+        raise NotApplicable("this method needs ref.metacells")
     genes = [g for g in genes if g in mc.cpm.columns]
     scale = mc.cpm[genes].mean(axis=0).replace(0, 1)
     X = (mc.cpm[genes] / scale).T.to_numpy()
@@ -54,7 +54,7 @@ class MetacellGraph(Method):
         if isinstance(self.genes, str) and self.genes == 'variable':
             mc = ref.metacells
             if mc is None:
-                raise ValueError("genes='variable' needs ref.metacells")
+                raise NotApplicable("genes='variable' needs ref.metacells")
             common = [g for g in ref.genes if g in mc.cpm.columns]
             return _genes.variable_within_types(mc.cpm[common], mc.meta['cell_type'], n=self.n_variable,
                                                 exclude=ref.exclude)

@@ -118,6 +118,65 @@ whatever each method exposes: weights, factors, edges, iterations.
 `methods.catalog()` returns the methods with the thesis configuration. `methods.read_maturity(weights, maturity)`
 reads the maturity of each sample from the metacell weights.
 
+#### Methods by name and their requirements
+
+Every method of `catalog()` (and `bayesprism`) is registered by name with what it needs to run:
+
+```python
+m = methods.by_name('metacells_l1', k=15)          # MetacellGraph(lam=1, k=15); unknown names or parameters raise
+methods.requirements('bisque')                      # Requirements(cells=True, metacells=False,
+                                                    #   min_reference_samples=2, min_bulk_samples=2, ...)
+methods.unmet('bisque', ref, bulk)                  # [] if it can run, otherwise the reasons
+```
+
+| Name | Class | Needs to run | Metacell weights in `info_` |
+|---|---|---|---|
+| `nnls_markers`, `nnls_expressed`, `dwls`, `music`, `demixsc_unadjusted`, `gene_factor`, `confusable_pairs` | `NNLS`, `DWLS`, `MuSiC`, `DeMixSC`, `GeneFactor`, `ConfusablePairs` | — | no |
+| `bisque` | `Bisque` | `cells`; ≥ 2 reference samples and ≥ 2 bulk samples (only with `transform=True`, the default) | no |
+| `metacells_l0`, `metacells_l1` | `MetacellGraph` | `metacells` | yes |
+| `bayesprism` (not in `catalog()` by default) | `BayesPrism` | `cells`; `Rscript` with the BayesPrism R package | no |
+
+These are the hard requirements, the ones the methods check: a method whose requirements are met runs, and one
+whose requirements are not met raises `methods.NotApplicable` (a `ValueError`). The "Needs" column of the table
+above also lists advice: MuSiC and GeneFactor run on one sample, but work as intended with several.
+
+### Command line
+
+Installing the package adds a `deconv` command (also `python -m deconv`). For now it has one subcommand:
+
+```bash
+deconv methods            # table of the methods and what they need
+deconv methods --json     # the same, machine-readable, with default parameters
+```
+
+```json
+{
+  "format_version": 1,
+  "deconv_version": "0.1.0",
+  "methods": {
+    "metacells_l1": {
+      "class": "MetacellGraph",
+      "description": "One weight per metacell, smoothed over the kNN graph of metacells",
+      "in_default_catalog": true,
+      "requires": {"cells": false, "metacells": true, "min_reference_samples": 1, "min_bulk_samples": 1,
+                   "python_extras": [], "external": []},
+      "returns_metacell_weights": true,
+      "default_params": {"lam": 1, "genes": "markers", "k": 10, "tol": 1e-07, "max_iter": 20000,
+                         "n_variable": 3000},
+      "notes": ""
+    }
+  }
+}
+```
+
+`methods` is keyed by name, in catalog order. A method can run on a reference and a bulk when: `requires.cells`
+implies the reference has cells, `requires.metacells` implies it has metacells, the reference has at least
+`min_reference_samples` samples and the bulk at least `min_bulk_samples` columns (for a saved reference,
+`has_cells`, `has_metacells` and `n_samples` in its `metadata.json`). `python_extras` are extras of this package
+(`pip install "deconv[extra]"`) and `external` are programs outside Python. The requirements are those of the
+default parameters. Exit codes, shared by the subcommands to come: 0 done, 2 bad input, 3 method not applicable to
+this input, 4 the method failed.
+
 **To read maturity, use `MetacellGraph(genes='variable')`**: the 3000 genes that vary most within each cell type
 across its metacells (`genes.variable_within_types`). Cell-type markers barely change with maturity: on Brady the
 Spearman rises from 0.815 to 0.941 and the plateau of the young sections disappears; on the simulated control the
