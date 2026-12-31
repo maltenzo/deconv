@@ -207,6 +207,90 @@ Simulated benchmarks with known truth:
 `compare(methods, benchmarks, ref)` runs everything and returns `Results`. There, `.by_sample` is the long table and
 `.summary()` the short one. A method that fails on a benchmark goes to `.errors` and does not stop the comparison.
 
+### Saving and loading a benchmark
+
+A benchmark can be written to a directory and read back, and the ground truth of a real bulk can be read from a
+table written by hand:
+
+```python
+bench.save('simulated_cells/')                      # same overwrite rules as Reference.save
+bench = Benchmark.load('simulated_cells/')          # gives exactly the same metrics
+bench = Benchmark.from_files('facs', 'facs.bulk.parquet', 'facs_expected.tsv', kind='expected')
+truth = evaluation.read_ground_truth('truth_b.tsv', 'truth')   # just the table, as `Benchmark` stores it
+```
+
+`save(path, overwrite=False, provenance=None, reference_provenance=None)` writes:
+
+| File | Contents |
+|---|---|
+| `bulk.parquet` | A `gene` column, then one column per sample, with the bulk's values and dtypes. |
+| `<kind>.tsv` | The ground truth in the long format of its kind (`truth.tsv`, `expected.tsv`, `pairs.tsv` or `order.tsv`; see below). |
+| `true_maturity.tsv` | Only if `true_maturity` is set (`maturity_sections`): `sample`, `maturity`. |
+| `reference/` | Only if the benchmark has its own reference (`cell_mixtures`, `maturity_sections`): written by `Reference.save`, with `reference_provenance` as its provenance. |
+| `benchmark.json` | `format_version` (integer, now 1), `deconv_version`, `name`, `kind`, `notes`, `ground_truth` (the file name), `samples`, `n_genes`, `has_reference`, `has_true_maturity`, `extra` and `provenance` (the dict passed to `save`, e.g. the simulation's seed and parameters; `{}` by default). Written last. |
+
+**Ground-truth tables.** Tab-separated, with a header row, one row per fact (long format). `read_ground_truth` and
+`from_files` also read comma-separated `.csv` files, and either compressed as `.gz`. Columns other than these are
+ignored, so a table can carry comments. Every value is read as a string and kept as written (`0001`, `1.0` and `NA`
+are labels, not numbers), except `fraction` and `position`. Rows and keys keep the order of their first appearance.
+
+| Kind | Columns | Meaning |
+|---|---|---|
+| `truth` | `sample`, `cell_type`, `fraction` | RNA fraction of each cell type in each sample. A (sample, cell type) that is not listed is 0. |
+| `expected` | `sample`, `group` | tissue group that should dominate the sample; one row per group if there are several. |
+| `pairs` | `pair`, `condition`, `sample` | samples of the same material under conditions `A` and `B`, which should not change the composition. |
+| `order` | `series`, `position`, `sample` | samples of a series in order: sorted by `position` (a number; 1 = youngest), only the order counts. |
+
+For example, with tabs between the columns (`truth.tsv`, then `expected.tsv`, `pairs.tsv` and `order.tsv`):
+
+```
+sample	cell_type	fraction
+wt_1	Cortex	0.7
+wt_1	Stele	0.3
+wt_2	Stele	1
+```
+
+```
+sample	group
+facs_scr	endodermis
+facs_wox5	meristem
+facs_wox5	columella
+```
+
+```
+pair	condition	sample
+root_1	A	whole_1
+root_1	B	protoplasts_1
+```
+
+```
+series	position	sample
+root_1	1	tip_0-1mm
+root_1	2	tip_1-2mm
+root_1	3	tip_2-3mm
+```
+
+Every sample of the bulk must have rows in a `truth` or `expected` table, and every sample in a `pairs` or `order`
+table must be in the bulk; `from_files`, `save` and `load` check this. Repeated rows (the same sample and cell type,
+the same sample in a pair or series, two samples at the same position) are refused, and so are empty labels and
+fractions that are negative or not numbers. `expected`, `pairs` and `order` need `groups` in the reference to be
+scored.
+
+`from_files(name, bulk, ground_truth, kind, reference=None, notes='')` takes the bulk as a DataFrame or a parquet
+file (with a `gene` column, or with the genes as the pandas index, as `bulk.to_parquet` writes it).
+`bench.ground_truth_table()` gives the long table `save` writes, a starting point to write one by hand.
+
+Labels (genes, samples, cell types, groups, pairs, series) must be strings, and `extra` and `provenance` must be
+JSON-serialisable; `save` checks this, and that the ground truth matches the bulk, before it touches the directory.
+After a round trip, `expected` holds lists (a set is saved sorted), `pairs` tuples of two lists, `order` lists,
+`truth` float64 values, and `extra` what JSON gives back (tuples become lists). Index names are not saved.
+
+**Overwriting** follows the rules of `Reference.save`: `overwrite=True` removes only what `save` writes (and inside
+`reference/` only a saved reference), refuses before deleting anything a directory that does not look like a saved
+benchmark, removes symlinked entries as links, and refuses a `path` that is itself a symlink.
+`load(path, load_reference=True)` refuses newer format versions and directories with missing files or fields;
+`load_reference=False` leaves `reference` as `None`.
+
 ### Plotting (`deconv.plotting`)
 
 A schematic cross-section of the *Arabidopsis* root, with each tissue coloured by a value (deconvolution fractions,

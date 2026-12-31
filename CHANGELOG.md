@@ -17,6 +17,12 @@
   without cells, a metacell method without metacells, Bisque with fewer than 2 reference or bulk samples).
 - A `deconv` command (also `python -m deconv`) with one subcommand, `deconv methods [--json]`, which lists the
   methods and their requirements.
+- `Benchmark.save(path)` and `Benchmark.load(path)` for the four kinds: the bulk as parquet, the ground truth as a
+  long TSV (`truth.tsv`, `expected.tsv`, `pairs.tsv` or `order.tsv`), the benchmark's own reference if it has one,
+  and `benchmark.json` with a format version checked on load. A loaded benchmark gives exactly the same metrics.
+- `Benchmark.from_files(name, bulk, ground_truth, kind)` and `evaluation.read_ground_truth(path, kind)`: read the
+  ground truth of a real bulk from a table written by hand, in the same long format, and check it against the bulk.
+  `Benchmark.ground_truth_table()` gives that table. Formats in the README, "Saving and loading a benchmark".
 
 ### Changed
 
