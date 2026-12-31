@@ -115,11 +115,17 @@ def _prepare_dir(path, overwrite):
         return
     if not overwrite:
         raise FileExistsError(f"{path} is not empty; pass overwrite=True to replace a saved reference")
+    _remove(_removal_plan(path))
+
+
+def _removal_plan(path):
+    """What overwriting the saved reference in the existing directory `path` removes, in deletion order. Raises,
+    before anything is deleted, if `path` holds something save() did not write (see _prepare_dir). Also used by
+    Benchmark.save for the `reference/` inside a saved benchmark."""
     names = {e.name for e in path.iterdir()}
     if METADATA not in names and not names <= set(_ENTRIES):
         raise FileExistsError(f"{path} is not empty and has no {METADATA}: it does not look like a saved "
                               "reference, so it is not overwritten")
-    # check everything first, then delete
     remove = []
     for name in _ENTRIES:
         p = path / name
@@ -137,16 +143,21 @@ def _prepare_dir(path, overwrite):
             raise FileExistsError(f"{p} is not a regular file; {path} is not overwritten")
     # metadata.json first: an interrupted overwrite leaves a directory that fails to load
     remove.sort(key=lambda p: p.name != METADATA)
-    for p in remove:
+    return remove
+
+
+def _remove(paths):
+    """Delete files, symlinks (as links) and the directories emptied by the entries before them."""
+    for p in paths:
         if p.is_dir() and not p.is_symlink():
-            p.rmdir()        # its files come before it in `remove`
+            p.rmdir()        # its files come before it
         else:
             p.unlink()
 
 
-def save(ref, path, overwrite=False, provenance=None):
+def _build(ref, provenance):
+    """Check `ref` and build everything save() writes, in memory, without touching the disk."""
     from deconv import __version__
-    path = Path(path)
     genes = ref.by_sample.columns
     idx = ref.by_sample.index
     _strings(genes, 'gene names')
@@ -200,16 +211,27 @@ def save(ref, path, overwrite=False, provenance=None):
     if mc is not None:
         tables[f'{METACELLS}/{MC_META}'] = _table(mc.meta.rename_axis('metacell').reset_index())
         tables[f'{METACELLS}/{MC_CPM}'] = _wide_table({'metacell': mc.cpm.index}, mc.cpm)
+    return {'text': text, 'tables': tables, 'cells_X': None if ref.cells is None else ref.cells.X,
+            'has_metacells': mc is not None}
 
-    _prepare_dir(path, overwrite)
-    if ref.cells is not None:
+
+def _write(built, path):
+    """Write what _build prepared into the (empty) directory `path`; metadata.json last."""
+    if built['cells_X'] is not None:
         (path / CELLS).mkdir()
-        sparse.save_npz(path / CELLS / CELLS_X, ref.cells.X)
-    if mc is not None:
+        sparse.save_npz(path / CELLS / CELLS_X, built['cells_X'])
+    if built['has_metacells']:
         (path / METACELLS).mkdir()
-    for name, table in tables.items():
+    for name, table in built['tables'].items():
         _write_table(table, path / name)
-    (path / METADATA).write_text(text, encoding='utf-8')
+    (path / METADATA).write_text(built['text'], encoding='utf-8')
+
+
+def save(ref, path, overwrite=False, provenance=None):
+    path = Path(path)
+    built = _build(ref, provenance)
+    _prepare_dir(path, overwrite)
+    _write(built, path)
 
 
 def read_metadata(path):

@@ -17,6 +17,14 @@
   without cells, a metacell method without metacells, Bisque with fewer than 2 reference or bulk samples).
 - A `deconv` command (also `python -m deconv`) with one subcommand, `deconv methods [--json]`, which lists the
   methods and their requirements.
+- `Benchmark.save(path)` and `Benchmark.load(path)` for the four kinds: the bulk as parquet, the ground truth as a
+  long TSV (`truth.tsv`, `expected.tsv`, `pairs.tsv` or `order.tsv`), the benchmark's own reference if it has one,
+  and `benchmark.json` with a format version checked on load. A loaded benchmark gives exactly the same metrics.
+- `Benchmark.from_files(name, bulk, ground_truth, kind)` and `evaluation.read_ground_truth(path, kind)`: read the
+  ground truth of a real bulk from a table written by hand, in the same long format, and check it against the bulk.
+  `Benchmark.ground_truth_table()` gives that table. Formats in the README, "Saving and loading a benchmark".
+- `Benchmark.check_against(ref)`: a `truth` cell type or `expected` group that the reference does not have raises
+  an error with the closest spellings, instead of being dropped silently by the metrics.
 
 ### Changed
 
@@ -31,6 +39,8 @@
 - `Metacells(meta, cpm)` converts `cpm` to that layout, copying it unless it already is a single float64 C-ordered
   block. In 0.1.0 it always kept the caller's frame, so changes made to that frame afterwards no longer reach the
   metacells when a copy was made.
+- `compare` checks each benchmark's ground truth against its reference first (`Benchmark.check_against`), so a
+  label the reference lacks now raises instead of giving a wrong metric.
 
 ## 0.1.0 — 2026-12-30
 
