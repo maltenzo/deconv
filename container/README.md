@@ -21,6 +21,7 @@ docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/work" -w /work ghcr.io/maltenzo
 
 - It runs as any user, with a read-only root and without a home directory. The working directory must be writable, and
   so must `/tmp` (or the directory in `TMPDIR`) for `bayesprism`. With docker's `--read-only`, add `--tmpfs /tmp`.
+  With Apptainer's `--containall`, `/tmp` has only 64 MB: add `--workdir <directory>`.
 - `deconv plot` without a writable home directory prints a matplotlib warning about its cache directory; it is
   harmless.
 - Apptainer mounts your home directory and passes your environment variables to the image. Python and R packages
