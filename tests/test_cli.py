@@ -1,7 +1,8 @@
 """The `deconv` command line, end to end on the synthetic atlas, as the pipeline chains it: validate →
-build-reference → metacells → prepare-bulk → simulate → run (every method) → evaluate → merge → plot. Plus the
-failure paths: bad input exits 2, a method that is not applicable is recorded as skipped and one that raises as
-failed, while `run` exits 0.
+build-reference → metacells → prepare-bulk → simulate → run (every method) → evaluate → merge → plot, with a user
+benchmark of each kind (`order` read from metacell weights), a pair skipped by its requirements and one whose
+estimate is invalid. Plus the failure paths: bad input exits 2, a method that is not applicable is recorded as
+skipped and one that raises as failed, while `run` exits 0.
 
 Commands run in-process (`main([...])`); one test runs the installed `deconv` entry point. Every file is written
 under a temporary directory; the session fixtures of conftest.py are not used.
@@ -18,7 +19,7 @@ import pandas as pd
 import pytest
 
 from deconv import Reference, methods, synthetic
-from deconv.cli import KILLED, main
+from deconv.cli import KILLED, NOT_EVALUATED, main
 from deconv.evaluation import Benchmark, Results
 
 ALL = methods.names()
@@ -40,8 +41,12 @@ def status(path):
 
 # --- inputs on disk ----------------------------------------------------------------------------------------------
 
+USER = {'b1': 'truth', 'b2': 'expected', 'b3': 'order', 'b4': 'pairs'}     # user bulks with a benchmark
+
+
 def _write_inputs(d):
-    """Atlas, two user bulks with a truth and an expected ground truth, groups, keys and a samplesheet."""
+    """Atlas, user bulks with a ground truth of each kind and one bulk of a single sample without one (b5), groups,
+    keys and a samplesheet."""
     pytest.importorskip('anndata')
     synthetic.atlas(**SMALL).write_h5ad(d / 'atlas.h5ad')
     ref = synthetic.reference(**SMALL)
@@ -52,13 +57,20 @@ def _write_inputs(d):
     t[['sample', 'cell_type', 'fraction']].to_csv(d / 'truth1.tsv', sep='\t', index=False)
     pd.DataFrame({'sample': bulk.columns, 'group': ['stele', 'cortex', 'stele', 'epidermis']}) \
         .to_csv(d / 'expected2.csv', index=False)
+    (d / 'order3.tsv').write_text('series\tposition\tsample\n' + ''.join(
+        f'root\t{i}\tsample_{i}\n' for i in range(1, 5)))
+    (d / 'pairs4.tsv').write_text('pair\tcondition\tsample\np1\tA\tsample_1\np1\tB\tsample_2\n'
+                                  'p2\tA\tsample_3\np2\tB\tsample_4\n')
+    (bulk * 10).round().iloc[:, :1].rename_axis('gene').to_csv(d / 'bulk5.tsv', sep='\t')
     pd.DataFrame({'cell_type': list(synthetic.ROOT_GROUPS), 'group': list(synthetic.ROOT_GROUPS.values())}) \
         .to_csv(d / 'groups.tsv', sep='\t', index=False)
     (d / 'keys.json').write_text(json.dumps({'cell_type_key': 'cell_type', 'sample_key': 'sample',
                                              'counts_layer': 'counts', 'latent_key': 'X_latent'}))
-    pd.DataFrame({'bulk_id': ['b1', 'b2'], 'counts': ['bulk1.tsv', 'bulk1.tsv'], 'platform': ['rnaseq', ''],
-                  'gene_id_type': ['', ''], 'benchmark_kind': ['truth', 'expected'],
-                  'truth': ['truth1.tsv', 'expected2.csv']}).to_csv(d / 'samplesheet.csv', index=False)
+    pd.DataFrame({'bulk_id': ['b1', 'b2', 'b3', 'b4', 'b5'],
+                  'counts': ['bulk1.tsv'] * 4 + ['bulk5.tsv'], 'platform': ['rnaseq', '', '', '', ''],
+                  'gene_id_type': [''] * 5, 'benchmark_kind': ['truth', 'expected', 'order', 'pairs', ''],
+                  'truth': ['truth1.tsv', 'expected2.csv', 'order3.tsv', 'pairs4.tsv', '']}) \
+        .to_csv(d / 'samplesheet.csv', index=False)
 
 
 @pytest.fixture(scope='module')
@@ -90,10 +102,13 @@ def pipeline(tmp_path_factory):
     codes['metacells cells'] = run('metacells', '--atlas', d / 'atlas.h5ad', '--reference',
                                    d / 'simulated_cells' / 'reference', '--latent-key', 'X_latent',
                                    '--cells-per-metacell', 25, '--out', d / 'cells_mc' / 'reference_mc')
-    refs = {'b1': d / 'reference_mc', 'b2': d / 'reference_mc', 'simulated_profiles': d / 'reference_mc',
-            'simulated_cells': d / 'cells_mc' / 'reference_mc'}
-    bulks = {'b1': d / 'b1.bulk.parquet', 'b2': d / 'b2.bulk.parquet', 'simulated_profiles': d / 'simulated_profiles',
-             'simulated_cells': d / 'simulated_cells'}
+    bulks = {bid: d / f'{bid}.bulk.parquet' for bid in sheet['bulk_id']}
+    bulks |= {'simulated_profiles': d / 'simulated_profiles', 'simulated_cells': d / 'simulated_cells'}
+    refs = {bid: d / 'reference_mc' for bid in bulks} | {'simulated_cells': d / 'cells_mc' / 'reference_mc'}
+    # a bulk with a sample that is all zero, as no checked input can be: the estimate of that sample sums to 0
+    z = pd.read_parquet(d / 'b1.bulk.parquet')
+    z['sample_2'] = 0.0
+    z.to_parquet(d / 'z.bulk.parquet', index=False)
     (d / 'runs').mkdir()
     planned = []
     for bid in bulks:
@@ -101,8 +116,12 @@ def pipeline(tmp_path_factory):
             planned.append({'bulk_id': bid, 'method': m})
             codes[f'run {bid} {m}'] = run('run', '--method', m, '--reference', refs[bid], '--bulk', bulks[bid],
                                           '--out', d / 'runs' / f'{bid}.{m}')
+    planned.append({'bulk_id': 'z', 'method': 'metacells_l1'})
+    codes['run z metacells_l1'] = run('run', '--method', 'metacells_l1', '--reference', d / 'reference_mc',
+                                      '--bulk', d / 'z.bulk.parquet', '--out', d / 'runs' / 'z.metacells_l1')
     r = d / 'runs'
-    for bid, kind in [('b1', 'truth'), ('b2', 'expected'), ('simulated_profiles', None), ('simulated_cells', None)]:
+    benchmarks = list(USER.items()) + [('simulated_profiles', None), ('simulated_cells', None)]
+    for bid, kind in benchmarks:
         bench = ['--benchmark', bulks[bid]] + (['--truth', sheet.set_index('bulk_id').at[bid, 'truth'],
                                                 '--kind', kind] if kind else [])
         codes[f'evaluate {bid}'] = run('evaluate', *bench, '--reference', refs[bid],
@@ -111,6 +130,7 @@ def pipeline(tmp_path_factory):
                                        *sorted(r.glob(f'{bid}.*.weights.parquet')),
                                        '--out', r / f'{bid}.metrics.tsv')
     (d / 'planned.json').write_text(json.dumps(planned))
+    (d / 'planned_benchmarks.json').write_text(json.dumps([b for b, _ in benchmarks]))
     (d / 'skipped.json').write_text(json.dumps([]))
     codes['merge fractions'] = run('merge', '--fractions', *sorted(r.glob('*.fractions.tsv')),
                                    '--status', *sorted(r.glob('*.status.json')), '--planned', d / 'planned.json',
@@ -118,6 +138,7 @@ def pipeline(tmp_path_factory):
                                    '--status-out', d / 'methods_status.tsv')
     codes['merge metrics'] = run('merge', '--metrics', *sorted(r.glob('*.metrics.tsv')),
                                  '--evaluate-status', *sorted(r.glob('*.evaluate_status.json')),
+                                 '--planned', d / 'planned_benchmarks.json',
                                  '--out', d / 'metrics.tsv', '--summary', d / 'summary.tsv',
                                  '--status-out', d / 'evaluate_status.tsv')
     try:
@@ -138,7 +159,8 @@ def test_every_command_exits_0(pipeline):
 def test_validate_outputs(pipeline):
     sheet = pd.read_csv(pipeline / 'samplesheet.validated.csv', dtype=str, keep_default_na=False)
     assert list(sheet.columns) == ['bulk_id', 'counts', 'platform', 'gene_id_type', 'benchmark_kind', 'truth']
-    assert all(p.startswith('/') for p in list(sheet['counts']) + list(sheet['truth']))
+    assert all(p.startswith('/') for p in list(sheet['counts']) + [t for t in sheet['truth'] if t])
+    assert sheet.set_index('bulk_id').at['b5', 'truth'] == ''
     m = json.loads((pipeline / 'input_manifest.json').read_text())
     assert m['bulks']['b1']['n_samples'] == 4 and m['bulks']['b1']['n_genes'] == 300
     roles = {f['role'] for f in m['files']}
@@ -241,16 +263,48 @@ def test_merge_outputs(pipeline):
     assert np.allclose(fr.groupby(['bulk_id', 'method', 'sample'])['fraction'].sum(), 1)
     st = tsv(pipeline / 'methods_status.tsv')
     assert list(st.columns) == ['bulk_id', 'method', 'status', 'reason']
-    assert len(st) == 4 * len(ALL) and set(st['status']) <= {'ok', 'skipped', 'failed'}
+    assert len(st) == len(json.loads((pipeline / 'planned.json').read_text()))
+    assert set(st['status']) <= {'ok', 'skipped', 'failed'}
     ok = st[st['status'] == 'ok']
     assert set(zip(ok['bulk_id'], ok['method'])) == set(zip(fr['bulk_id'], fr['method']))
     metrics = tsv(pipeline / 'metrics.tsv')
-    assert set(metrics['benchmark']) == {'b1', 'b2', 'simulated_profiles', 'simulated_cells'}
+    assert set(metrics['benchmark']) == set(USER) | {'simulated_profiles', 'simulated_cells'}
     summary = pd.read_csv(pipeline / 'summary.tsv', sep='\t', index_col='method')
     wide = metrics.pivot(index=['benchmark', 'kind', 'method', 'sample'], columns='metric', values='value')
     expected = Results(wide.reset_index().rename_axis(columns=None)).summary()
     pd.testing.assert_frame_equal(summary, expected.rename_axis('method'), check_names=False)
-    assert list(tsv(pipeline / 'evaluate_status.tsv').columns) == ['benchmark', 'method', 'message']
+    es = tsv(pipeline / 'evaluate_status.tsv')
+    assert list(es.columns) == ['benchmark', 'method', 'message']
+    # only the order benchmark has failures: methods without metacell weights cannot read maturity there
+    assert set(es['benchmark']) == {'b3'} and not es['method'].isna().any()
+
+
+def test_order_is_read_from_metacell_weights(pipeline):
+    r = pipeline / 'runs'
+    m = tsv(r / 'b3.metrics.tsv')
+    assert set(m['kind']) == {'order'} and set(m['metric']) == {'spearman'} and set(m['sample']) == {'root'}
+    s = status(r / 'b3.evaluate_status.json')
+    weighted = {n for n in ALL if methods.spec(n).returns_metacell_weights}
+    assert set(s['scored']) == set(m['method']) == weighted
+    # the other methods would read maturity from a 'meristem' group, which the synthetic groups do not have
+    assert all('meristem' in f['message'] for f in s['failed'])
+    assert {f['method'] for f in s['failed']} == {p.name.split('.')[-3] for p in r.glob('b3.*.fractions.tsv')} \
+        - weighted
+
+
+def test_pairs_benchmark(pipeline):
+    m = tsv(pipeline / 'runs' / 'b4.metrics.tsv')
+    assert set(m['kind']) == {'pairs'} and set(m['sample']) == {'p1', 'p2'} and 'sum_abs_diff' in set(m['metric'])
+    assert status(pipeline / 'runs' / 'b4.evaluate_status.json')['failed'] == []
+
+
+def test_skipped_and_invalid_pairs_in_the_chain(pipeline):
+    st = tsv(pipeline / 'methods_status.tsv').set_index(['bulk_id', 'method'])
+    assert st.loc[('b5', 'bisque'), 'status'] == 'skipped'                 # one bulk sample: unmet requirement
+    assert 'at least 2 bulk samples' in st.loc[('b5', 'bisque'), 'reason']
+    assert st.loc[('z', 'metacells_l1'), 'status'] == 'failed'             # sample_2 sums to 0
+    assert "invalid estimate: sample(s) ['sample_2 (0)'] do not sum to 1" in st.loc[('z', 'metacells_l1'), 'reason']
+    assert not (pipeline / 'runs' / 'z.metacells_l1.fractions.tsv').exists()
 
 
 def test_plot_outputs(pipeline):
@@ -351,6 +405,8 @@ def test_validate_expected_group_typo(inputs, capsys):
     ({'counts': 'dup.tsv'}, 'duplicated sample'),
     ({'counts': 'text.tsv'}, 'not finite numbers'),
     ({'truth': 'short.tsv'}, 'has no rows for bulk sample'),
+    ({'counts': 'neg.tsv', 'benchmark_kind': '', 'truth': ''}, 'negative values'),
+    ({'counts': 'zero.tsv', 'benchmark_kind': '', 'truth': ''}, "['z'] are all zero"),
 ])
 def test_validate_bad_input(inputs, change, message, capsys):
     b = pd.read_csv(inputs / 'bulk1.tsv', sep='\t')
@@ -359,6 +415,8 @@ def test_validate_bad_input(inputs, change, message, capsys):
         f's\t{i}\tsample_{i}\n' for i in range(1, 5)))
     (inputs / 'dup.tsv').write_text('gene\ts\ts\nG0000\t1\t2\n')
     (inputs / 'text.tsv').write_text('gene\ts\nG0000\tNA\n')
+    (inputs / 'neg.tsv').write_text('gene\ts\nG0000\t-1\n')
+    (inputs / 'zero.tsv').write_text('gene\ts\tz\nG0000\t3\t0\nG0001\t1\t0\n')
     t = pd.read_csv(inputs / 'truth1.tsv', sep='\t')
     t[t['sample'] != 'sample_4'].to_csv(inputs / 'short.tsv', sep='\t', index=False)
     assert _validate(inputs, _sheet(**change)) == 2
@@ -366,16 +424,30 @@ def test_validate_bad_input(inputs, change, message, capsys):
 
 
 @pytest.mark.parametrize('keys,message', [
+    ({'counts_layer': 'DROP'}, 'needs `counts_layer`'),
     ({'cell_type_key': 'celltype'}, 'obs has no column'),
     ({'counts_layer': 'raw'}, 'no layer'),
     ({'latent_key': 'X_umap'}, 'no obsm'),
 ])
 def test_validate_bad_atlas_keys(inputs, keys, message, capsys):
     k = json.loads((inputs / 'keys.json').read_text()) | keys
+    k = {a: b for a, b in k.items() if b != 'DROP'}
     (inputs / 'keys.json').unlink()
     (inputs / 'keys.json').write_text(json.dumps(k))
     assert _validate(inputs, _sheet()) == 2
     assert message in capsys.readouterr().err
+
+
+def test_key_columns_that_are_not_labels_warn(pipeline):
+    from deconv import _files
+    with _files.Atlas(pipeline / 'atlas.h5ad') as atlas:
+        with pytest.warns(UserWarning, match=r"obs\['maturity'\] does not look like labels: it is numeric; it has "
+                                             r"\d+ distinct values"):
+            atlas.warn_keys('maturity')
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            atlas.warn_keys('cell_type', 'sample')         # labels: no warning
 
 
 def test_validate_platform_annotations(inputs, capsys):
@@ -400,7 +472,7 @@ def test_build_reference_bad_input(inputs, capsys):
     (inputs / 'full').mkdir()
     (inputs / 'full' / 'x.txt').write_text('mine')
     assert run(*base, inputs / 'full') == 2
-    assert 'not empty' in capsys.readouterr().err
+    assert 'must be a new or empty directory' in capsys.readouterr().err
     assert (inputs / 'full' / 'x.txt').read_text() == 'mine'
 
 
@@ -413,6 +485,14 @@ def test_metacells_never_writes_into_its_input(pipeline, tmp_path, capsys):
     assert 'new directory' in capsys.readouterr().err
     (tmp_path / 'staged').symlink_to(tmp_path / 'reference')        # a Nextflow-staged input
     assert run(*args, tmp_path / 'staged') == 2
+    # a new directory inside the input, directly or through the staged link
+    assert run(*args, tmp_path / 'reference' / 'mc') == 2
+    assert run(*args, tmp_path / 'staged' / 'mc2') == 2
+    assert 'outside the input' in capsys.readouterr().err
+    assert before == {p: p.stat().st_mtime_ns for p in (tmp_path / 'reference').rglob('*')}
+    # a staged (linked) input with --out elsewhere is how the pipeline runs it
+    assert run('metacells', '--atlas', pipeline / 'atlas.h5ad', '--reference', tmp_path / 'staged',
+               '--latent-key', 'X_latent', '--cells-per-metacell', 25, '--out', tmp_path / 'out' / 'reference_mc') == 0
     assert before == {p: p.stat().st_mtime_ns for p in (tmp_path / 'reference').rglob('*')}
 
 
@@ -439,6 +519,37 @@ def test_prepare_bulk_gene_map_and_overlap(pipeline, tmp_path, capsys):
     assert run(*args, '--min-overlap', 0.5) == 2
     assert 'below --min-overlap' in capsys.readouterr().err
     assert not (tmp_path / 'x.bulk.parquet').exists() and (tmp_path / 'x.overlap.tsv').exists()
+
+
+def _prepare(pipeline, tmp_path, table, out='x.bulk.parquet', report='x.overlap.tsv'):
+    (tmp_path / 'counts.tsv').write_text(table)
+    return run('prepare-bulk', '--counts', tmp_path / 'counts.tsv', '--reference', pipeline / 'reference',
+               '--min-overlap', 0, '--out', tmp_path / out, '--report', tmp_path / report)
+
+
+@pytest.mark.parametrize('table,message', [
+    ('gene\ts1\ts2\nG0001\t-5\t3\nG0002\t1\t2\n', 'negative values'),
+    ('gene\ts1\ts2\nG0001\t0\t3\nG0002\t0\t2\nNOT_IN_REF\t7\t1\n', "['s1'] are all zero over the genes it "
+                                                                         "shares"),
+    ('gene\ts1\nNOPE1\t1\nNOPE2\t2\n', 'no gene of the bulk is in the reference'),
+])
+def test_prepare_bulk_bad_values(pipeline, tmp_path, table, message, capsys):
+    assert _prepare(pipeline, tmp_path, table) == 2
+    assert message in capsys.readouterr().err
+    assert not (tmp_path / 'x.bulk.parquet').exists()
+
+
+def test_prepare_bulk_warns_about_log_values_and_creates_folders(pipeline, tmp_path):
+    with pytest.warns(UserWarning, match='looks log-transformed'):
+        assert _prepare(pipeline, tmp_path, 'gene\ts1\nG0001\t7.31\nG0002\t2.5\n', out='new/x.bulk.parquet',
+                        report='other/x.overlap.tsv') == 0
+    assert (tmp_path / 'new' / 'x.bulk.parquet').exists() and (tmp_path / 'other' / 'x.overlap.tsv').exists()
+    assert tsv(tmp_path / 'other' / 'x.overlap.tsv')['bulk_id'].tolist() == ['x']
+
+
+def test_prepare_bulk_takes_the_bulk_id_from_out(pipeline, tmp_path, capsys):
+    assert _prepare(pipeline, tmp_path, 'gene\ts1\nG0001\t7\n', out='x.parquet') == 2
+    assert 'must be named <bulk_id>.bulk.parquet' in capsys.readouterr().err
 
 
 def test_simulate_cells_needs_cells(tmp_path, capsys):
@@ -474,14 +585,23 @@ def _run(saved, out, method, bulk='bench', reference='reference', *extra):
 @pytest.mark.parametrize('method,bulk,reference,why', [
     ('bisque', 'one.bulk.parquet', 'reference', 'at least 2 bulk samples'),
     ('metacells_l1', 'bench', 'reference', 'needs metacells'),
-    ('nnls_markers', 'bench', 'one_type', '1 cell type'),           # NotApplicable raised by the method
-    ('dwls', 'bench', 'one_type', '1 cell type'),
+    ('nnls_markers', 'bench', 'one_type', 'at least 2 cell types'),
+    ('dwls', 'bench', 'one_type', 'at least 2 cell types'),
 ])
 def test_run_not_applicable_is_skipped(saved, tmp_path, method, bulk, reference, why):
     assert _run(saved, tmp_path, method, bulk, reference) == 0
     s = status(tmp_path / f'x.{method}.status.json')
     assert s['status'] == 'skipped' and s['exit_code'] == 3 and why in s['message'] and s['bulk_id'] == 'x'
     assert sorted(p.name for p in tmp_path.iterdir()) == [f'x.{method}.status.json']
+
+
+def test_run_not_applicable_found_while_running_is_skipped(saved, tmp_path, monkeypatch):
+    def not_applicable(self, ref, bulk):
+        raise methods.NotApplicable('found out while running')
+    monkeypatch.setattr(methods.DWLS, 'estimate', not_applicable)
+    assert _run(saved, tmp_path, 'dwls') == 0
+    s = status(tmp_path / 'x.dwls.status.json')
+    assert s['status'] == 'skipped' and s['exit_code'] == 3 and s['message'] == 'found out while running'
 
 
 def test_run_method_that_raises_is_failed(saved, tmp_path):
@@ -511,10 +631,30 @@ def test_run_params_file_inline_and_seed(saved, tmp_path):
     (['--method', 'dwls', '--params', '{"seed": 1}', '--seed', '2'], 'differ'),
 ])
 def test_run_bad_input(saved, tmp_path, extra, message, capsys):
-    assert run('run', '--reference', saved / 'reference', '--bulk', saved / 'bench', '--out', tmp_path / 'x.m',
-               *extra) == 2
+    assert run('run', '--reference', saved / 'reference', '--bulk', saved / 'bench', '--out',
+               tmp_path / f'x.{extra[1]}', *extra) == 2
     assert message in capsys.readouterr().err
     assert not list(tmp_path.glob('*.status.json'))
+
+
+def test_run_out_must_be_bulk_id_dot_method(saved, tmp_path, capsys):
+    for out in ['x_dwls', 'x.nnls_markers']:
+        assert run('run', '--method', 'dwls', '--reference', saved / 'reference', '--bulk', saved / 'bench',
+                   '--out', tmp_path / out) == 2
+        assert 'must be <bulk_id>.dwls' in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())
+
+
+def test_run_invalid_estimate_is_failed(saved, tmp_path, monkeypatch):
+    def nan_estimate(self, ref, bulk):
+        est = pd.DataFrame(1.0 / len(ref.cell_types), index=ref.cell_types, columns=bulk.columns)
+        est.iloc[0, 1] = np.nan
+        return est
+    monkeypatch.setattr(methods.NNLS, 'estimate', nan_estimate)
+    assert _run(saved, tmp_path, 'nnls_markers') == 0
+    s = status(tmp_path / 'x.nnls_markers.status.json')
+    assert s['status'] == 'failed' and s['exit_code'] == 4 and 'not finite numbers' in s['message']
+    assert sorted(p.name for p in tmp_path.iterdir()) == ['x.nnls_markers.status.json']
 
 
 def test_run_bulk_without_shared_genes_is_bad_input(saved, tmp_path, capsys):
@@ -561,6 +701,43 @@ def test_evaluate_ground_truth_typo_stops(saved, tmp_path, capsys):
     assert not (tmp_path / 'b.metrics.tsv').exists()
 
 
+def test_evaluate_refuses_files_of_another_bulk(saved, tmp_path, capsys):
+    assert run('run', '--method', 'nnls_markers', '--reference', saved / 'reference', '--bulk', saved / 'bench',
+               '--out', tmp_path / 'other.nnls_markers') == 0
+    assert run('evaluate', '--benchmark', saved / 'bench', '--reference', saved / 'reference', '--fractions',
+               tmp_path / 'other.nnls_markers.fractions.tsv', '--out', tmp_path / 'b.metrics.tsv') == 2
+    assert "of bulk 'other', not of the benchmark 'b'" in capsys.readouterr().err
+
+
+def test_evaluate_unreadable_fractions_is_a_metric_failure(saved, tmp_path):
+    assert run('run', '--method', 'nnls_markers', '--reference', saved / 'reference', '--bulk', saved / 'bench',
+               '--out', tmp_path / 'b.nnls_markers') == 0
+    fr = tsv(tmp_path / 'b.nnls_markers.fractions.tsv')
+    fr.iloc[0, 1] = np.nan
+    fr.to_csv(tmp_path / 'b.dwls.fractions.tsv', sep='\t', index=False, na_rep='NA')
+    assert run('evaluate', '--benchmark', saved / 'bench', '--reference', saved / 'reference', '--fractions',
+               tmp_path / 'b.nnls_markers.fractions.tsv', tmp_path / 'b.dwls.fractions.tsv',
+               '--out', tmp_path / 'b.metrics.tsv') == 0
+    s = status(tmp_path / 'b.evaluate_status.json')
+    assert s['scored'] == ['nnls_markers'] and [f['method'] for f in s['failed']] == ['dwls']
+    assert 'not numbers' in s['failed'][0]['message']
+
+
+def test_merge_metrics_records_planned_benchmarks_not_evaluated(tmp_path, capsys):
+    cols = 'benchmark\tkind\tmethod\tsample\tmetric\tvalue\n'
+    (tmp_path / 'a.metrics.tsv').write_text(cols + 'a\ttruth\tnnls_markers\ts1\trmse\t0.1\n')
+    (tmp_path / 'a.evaluate_status.json').write_text(json.dumps({'benchmark': 'a', 'kind': 'truth',
+                                                                 'scored': ['nnls_markers'], 'failed': []}))
+    (tmp_path / 'planned.json').write_text(json.dumps(['a', {'benchmark': 'gone'}]))
+    assert run('merge', '--metrics', tmp_path / 'a.metrics.tsv', '--evaluate-status',
+               tmp_path / 'a.evaluate_status.json', '--planned', tmp_path / 'planned.json', '--out',
+               tmp_path / 'metrics.tsv', '--summary', tmp_path / 'summary.tsv', '--status-out',
+               tmp_path / 'evaluate_status.tsv') == 0
+    es = pd.read_csv(tmp_path / 'evaluate_status.tsv', sep='\t', keep_default_na=False)
+    assert es.values.tolist() == [['gone', '', NOT_EVALUATED]]
+    assert '1 planned benchmark(s) were not evaluated' in capsys.readouterr().err
+
+
 def test_merge_records_killed_and_skipped_pairs(saved, tmp_path, capsys):
     assert run('run', '--method', 'nnls_markers', '--reference', saved / 'reference', '--bulk', saved / 'bench',
                '--out', tmp_path / 'b.nnls_markers') == 0
@@ -587,6 +764,22 @@ def test_merge_records_killed_and_skipped_pairs(saved, tmp_path, capsys):
     assert set(fr['method']) == {'nnls_markers'} and len(fr) == 4 * 12
     # a status ok without its fractions file is an inconsistent input
     assert run(*[a for a in args if a != tmp_path / 'b.nnls_markers.fractions.tsv']) == 2
+    capsys.readouterr()
+    # a pair that was not planned is included, with a warning
+    (tmp_path / 'planned.json').write_text(json.dumps([{'bulk_id': 'b', 'method': 'nnls_markers'}]))
+    assert run(*args) == 0
+    assert "not in --planned are included" in capsys.readouterr().err
+    assert len(tsv(tmp_path / 'st.tsv')) == 3
+
+
+def test_merge_keys_status_files_by_name(saved, tmp_path, capsys):
+    assert run('run', '--method', 'nnls_markers', '--reference', saved / 'reference', '--bulk', saved / 'bench',
+               '--out', tmp_path / 'b.nnls_markers') == 0
+    shutil.copy(tmp_path / 'b.nnls_markers.status.json', tmp_path / 'c.nnls_markers.status.json')
+    assert run('merge', '--status', tmp_path / 'c.nnls_markers.status.json', '--out', tmp_path / 'f.tsv',
+               '--status-out', tmp_path / 's.tsv') == 2
+    assert "named for ('c', 'nnls_markers') but holds the status of ('b', 'nnls_markers')" in \
+        capsys.readouterr().err
 
 
 def test_merge_needs_one_mode(tmp_path, capsys):
@@ -607,6 +800,27 @@ def test_help_documents_every_subcommand(capsys):
     with pytest.raises(SystemExit) as e:
         main(['--version'])
     assert e.value.code == 0 and capsys.readouterr().out.startswith('deconv ')
+
+
+def test_unreadable_file_is_bad_input(saved, tmp_path, capsys):
+    import os
+    if os.geteuid() == 0:
+        pytest.skip('root reads any file')
+    (tmp_path / 'c.tsv').write_text('gene\ts\nG0001\t1\n')
+    (tmp_path / 'c.tsv').chmod(0)
+    assert run('prepare-bulk', '--counts', tmp_path / 'c.tsv', '--reference', saved / 'reference', '--out',
+               tmp_path / 'c.bulk.parquet', '--report', tmp_path / 'c.overlap.tsv') == 2
+    err = capsys.readouterr().err
+    assert 'Permission denied' in err and 'c.tsv' in err and 'Traceback' not in err
+
+
+def test_unexpected_error_exits_1_with_a_traceback(monkeypatch, capsys):
+    def boom():
+        raise KeyError('a bug')
+    monkeypatch.setattr(methods, 'describe', boom)
+    assert main(['methods', '--json']) == 1
+    err = capsys.readouterr().err
+    assert 'unexpected error, please report it: KeyError' in err and 'Traceback' in err
 
 
 def test_unknown_argument_is_bad_input(capsys):

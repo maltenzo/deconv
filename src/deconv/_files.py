@@ -8,10 +8,18 @@ written; numbers are converted afterwards, with an error naming the rows that ar
 import hashlib
 import json
 import math
+import warnings
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+
+
+def output(path):
+    """An output path, with its parent directory created if needed."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def separator(path):
@@ -87,9 +95,27 @@ def read_counts(path):
             raise ValueError(f"{path}: sample {s!r} has values that are not finite numbers in data row(s) "
                              f"{[int(i) + 1 for i in bad[:5]]} (found {df[s].iloc[bad[:3]].tolist()!r}); "
                              "missing values are not allowed")
+        neg = np.where(v < 0)[0]
+        if len(neg):
+            raise ValueError(f"{path}: sample {s!r} has negative values in data row(s) "
+                             f"{[int(i) + 1 for i in neg[:5]]} (found {df[s].iloc[neg[:3]].tolist()!r}); give "
+                             "linear counts or expression values, not log ratios or centred data")
         values[:, j] = v
     return pd.DataFrame(values, index=pd.Index(ids.to_numpy(), dtype=object, name=names[0]),
                         columns=pd.Index(samples, dtype=object))
+
+
+def check_bulk_values(bulk, where, over='all its genes'):
+    """The policy for bulk values (negative values are refused by `read_counts`): a sample whose values sum to 0
+    over `over` is bad input (no method can estimate anything from it); values that look log-transformed (all
+    ≤ 30, some not integers) only warn, since every method converts linear values to CPM."""
+    v = bulk.to_numpy(dtype=float)
+    zero = [str(c) for c, t in zip(bulk.columns, v.sum(axis=0)) if not t > 0]
+    if zero:
+        raise ValueError(f"{where}: sample(s) {zero[:5]} are all zero over {over}; remove them or check the table")
+    if v.size and v.max() <= 30 and not np.allclose(v, np.round(v)):
+        warnings.warn(f"{where}: every value is <= 30 and some are not integers, so the bulk looks "
+                      "log-transformed; give linear values (counts, TPM or non-log intensities)", stacklevel=2)
 
 
 def _cell(x):
@@ -104,7 +130,7 @@ def write_tsv(df, path):
     """Result table: tab-separated, header row, no index; floats as their shortest exact repr, NaN as `NaN`, booleans
     as `true`/`false`."""
     out = pd.DataFrame({c: [_cell(x) for x in df[c]] for c in df.columns}, columns=df.columns)
-    Path(path).write_text(out.to_csv(sep='\t', index=False, lineterminator='\n'), encoding='utf-8')
+    output(path).write_text(out.to_csv(sep='\t', index=False, lineterminator='\n'), encoding='utf-8')
 
 
 def read_tsv(path, what, columns, numeric=()):
@@ -120,7 +146,7 @@ def read_tsv(path, what, columns, numeric=()):
 
 
 def write_json(obj, path):
-    Path(path).write_text(json.dumps(obj, indent=2, ensure_ascii=False, allow_nan=False) + '\n', encoding='utf-8')
+    output(path).write_text(json.dumps(obj, indent=2, ensure_ascii=False, allow_nan=False) + '\n', encoding='utf-8')
 
 
 def read_json(path, what):
@@ -198,6 +224,24 @@ class Atlas:
             raise ValueError(f"{self.path}: the atlas has no obsm[{latent_key!r}]; obsm: {self.obsm}")
         if self.obs.index.has_duplicates:
             raise ValueError(f"{self.path}: duplicated cell names in obs")
+
+    def warn_keys(self, *keys):
+        """Warn about an obs column that does not look like labels: numeric, with missing values, or with more than
+        1,000 distinct values (each value becomes a cell type or a sample)."""
+        for k in keys:
+            if k is None or k not in self.obs.columns:
+                continue
+            col = self.obs[k]
+            why = []
+            if pd.api.types.is_numeric_dtype(col) and not pd.api.types.is_bool_dtype(col):
+                why.append('it is numeric')
+            if col.isna().any():
+                why.append(f"{int(col.isna().sum())} cells have no value (they become the label 'nan')")
+            if col.nunique(dropna=True) > 1000:
+                why.append(f"it has {col.nunique(dropna=True)} distinct values")
+            if why:
+                warnings.warn(f"{self.path}: obs[{k!r}] does not look like labels: {'; '.join(why)}; each value "
+                              "becomes a cell type or a sample", stacklevel=2)
 
     def labels(self, key):
         return self.obs[key].astype(str).to_numpy()

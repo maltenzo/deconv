@@ -2,9 +2,11 @@
 process); each is a function `_cmd_<name>(args) -> exit code` registered in `build_parser`. Files and columns are
 described in the README, "Command line".
 
-Exit codes (shared by every subcommand): 0 done, 2 bad input, 3 method not applicable to this input, 4 the method
-failed while running. `run` records 3 and 4 in its status file and exits 0; `evaluate` records the methods whose
-metrics failed in its status file and exits 0. A missing optional dependency (anndata, matplotlib) exits 1.
+Exit codes (shared by every subcommand): 0 done; 1 a missing optional dependency (anndata, matplotlib) or an
+unexpected error (a bug: the traceback is printed, please report it); 2 bad input, including a file that cannot be
+read (the message names it); 3 method not applicable to this input; 4 the method failed while running. `run` records
+3 and 4 in its status file and exits 0; `evaluate` records the methods whose metrics failed in its status file and
+exits 0.
 
 Heavy or optional modules (anndata, matplotlib, the methods) are imported inside each subcommand, so `deconv
 methods` and `deconv --help` start fast.
@@ -24,6 +26,8 @@ STATUS = {EXIT_OK: 'ok', EXIT_NOT_APPLICABLE: 'skipped', EXIT_METHOD_FAILED: 'fa
 RESERVED_BULK_IDS = ('simulated_profiles', 'simulated_cells')
 SIMULATED_NAMES = {'profiles': 'simulated_profiles', 'cells': 'simulated_cells'}
 KILLED = "task killed before writing a status; see pipeline_info/trace.txt"
+NOT_EVALUATED = ("not evaluated: no method produced fractions for this benchmark, or its evaluate task was killed "
+                 "before writing a status")
 FORMAT_VERSION = 1
 
 
@@ -60,6 +64,22 @@ def _split_per_task(path, suffix):
     return bulk_id, method
 
 
+def _new_dir(path):
+    """--out of a command that writes a directory: it must be new or empty."""
+    p = Path(path)
+    if p.exists() and (not p.is_dir() or any(p.iterdir())):
+        raise BadInput(f"--out {p} must be a new or empty directory")
+    return p
+
+
+def _check_bulk_part(path, suffix, name):
+    """A per-task file `<bulk_id>.<method><suffix>` given for the benchmark `name` must be of that bulk."""
+    bulk_id, method = _split_per_task(path, suffix)
+    if bulk_id != name:
+        raise BadInput(f"{path}: this file is of bulk {bulk_id!r}, not of the benchmark {name!r} being evaluated")
+    return method
+
+
 def _groups_file(path):
     from deconv import _files
     if path is None:
@@ -86,6 +106,10 @@ def _keys_file(path):
     missing = [k for k in ('cell_type_key', 'sample_key') if not keys.get(k)]
     if missing:
         raise BadInput(f"{path}: the keys file needs {missing}")
+    if 'counts_layer' not in keys:
+        raise BadInput(f"{path}: the keys file needs `counts_layer` (the layer with the raw counts, or null for .X)")
+    if keys['counts_layer'] is not None and not isinstance(keys['counts_layer'], str):
+        raise BadInput(f"{path}: `counts_layer` must be a layer name or null (for .X)")
     unknown = sorted(set(keys) - {'cell_type_key', 'sample_key', 'counts_layer', 'latent_key', 'maturity_key'})
     if unknown:
         raise BadInput(f"{path}: unknown key(s) {unknown}")
@@ -130,6 +154,8 @@ def _needs(r):
         parts.append(f'>={r.min_reference_samples} ref samples')
     if r.min_bulk_samples > 1:
         parts.append(f'>={r.min_bulk_samples} bulk samples')
+    if r.min_cell_types > 1:
+        parts.append(f'>={r.min_cell_types} cell types')
     parts += list(r.python_extras) + list(r.external)
     return ', '.join(parts) or '-'
 
@@ -191,7 +217,8 @@ def _cmd_validate(args):
         files.append(_files.file_record(args.groups, 'groups'))
 
     with _files.Atlas(args.reference) as atlas:
-        atlas.check(keys['cell_type_key'], keys['sample_key'], keys.get('counts_layer'), keys.get('latent_key'))
+        atlas.check(keys['cell_type_key'], keys['sample_key'], keys['counts_layer'] or None, keys.get('latent_key'))
+        atlas.warn_keys(keys['cell_type_key'], keys['sample_key'])
         label_ref = _label_reference(atlas, keys['cell_type_key'], keys['sample_key'], args.min_cells, groups)
 
     annotations = {}
@@ -222,7 +249,8 @@ def _cmd_validate(args):
         sheet.at[i, 'counts'] = str(counts_path)
         try:
             bulk = _files.read_counts(counts_path)
-        except (ValueError, FileNotFoundError) as e:
+            _files.check_bulk_values(bulk, counts_path)
+        except (ValueError, OSError) as e:
             raise BadInput(f"{where}: {e}") from None
         files.append(_files.file_record(counts_path, f'counts:{bid}'))
         kind, truth = row['benchmark_kind'], row['truth']
@@ -241,7 +269,7 @@ def _cmd_validate(args):
                                   "labels are not checked (the pipeline does not score it)", stacklevel=1)
                 else:
                     _benchmark_io.check_against_reference(kind, gt, label_ref)
-            except (ValueError, FileNotFoundError) as e:
+            except (ValueError, OSError) as e:
                 raise BadInput(f"{where}: {e}") from None
             files.append(_files.file_record(truth_path, f'truth:{bid}'))
         platform = row['platform']
@@ -254,8 +282,7 @@ def _cmd_validate(args):
     for p in sorted(used_annotations):
         files.append(_files.file_record(annotations[p], f'annotation:{p}'))
 
-    out = Path(args.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
+    out = _files.output(args.out)
     sheet.to_csv(out, index=False, sep=_files.separator(out), lineterminator='\n')
     _files.write_json({'format_version': FORMAT_VERSION, 'deconv_version': _version(), 'files': files,
                        'bulks': bulks,
@@ -274,11 +301,13 @@ def _cmd_build_reference(args):
     from deconv.reference import Cells, Reference
     if args.cells_per_type < 0:
         raise BadInput("--cells-per-type must be >= 0")
+    _new_dir(args.out)
     groups = _groups_file(args.groups)
     exclude = _genes_file(args.exclude_genes)
     layer = None if args.layer in (None, '', 'X') else args.layer
     with _files.Atlas(args.atlas) as atlas:
         atlas.check(args.cell_type_key, args.sample_key, layer)
+        atlas.warn_keys(args.cell_type_key, args.sample_key)
         cell_type = atlas.labels(args.cell_type_key)
         sample = atlas.labels(args.sample_key)
         X = atlas.counts(layer)
@@ -318,8 +347,11 @@ def _cmd_metacells(args):
     from deconv import _files, _reference_io
     from deconv.reference import Metacells
     src, out = Path(args.reference), Path(args.out)
-    if out.exists() and (out.resolve() == src.resolve() or src.resolve() in out.resolve().parents):
-        raise BadInput(f"--out {out} is the input reference (or inside it); metacells are written to a new directory")
+    # resolve() follows links, so a staged input (a link to another task's directory) is compared by its target
+    if out.resolve() == src.resolve() or src.resolve() in out.resolve().parents:
+        raise BadInput(f"--out {out} is the input reference or inside it; metacells are written to a new directory "
+                       "outside the input")
+    _new_dir(out)
     meta = _reference_io.read_metadata(src)
     built = meta.get('provenance', {}) or {}
     cell_type_key = args.cell_type_key or built.get('cell_type_key')
@@ -332,6 +364,7 @@ def _cmd_metacells(args):
     ref = _load_reference(src)
     with _files.Atlas(args.atlas) as atlas:
         atlas.check(cell_type_key, sample_key, layer, args.latent_key)
+        atlas.warn_keys(cell_type_key, sample_key)
         if args.maturity_key and args.maturity_key not in atlas.obs.columns:
             raise BadInput(f"{args.atlas}: obs has no column {args.maturity_key!r} (--maturity-key)")
         cell_type, sample = atlas.labels(cell_type_key), atlas.labels(sample_key)
@@ -373,6 +406,9 @@ def _cmd_prepare_bulk(args):
     from deconv.evaluation import _benchmark_io
     if not 0 <= args.min_overlap <= 1:
         raise BadInput("--min-overlap must be between 0 and 1")
+    bulk_id = _strip(Path(args.out).name, '.bulk.parquet')
+    if not bulk_id:
+        raise BadInput(f"--out {args.out} must be named <bulk_id>.bulk.parquet (the bulk_id is taken from it)")
     ref_genes = _reference_io.read_genes(args.reference)
     bulk = _files.read_counts(args.counts)
     n_input = int(bulk.index.nunique())
@@ -385,17 +421,19 @@ def _cmd_prepare_bulk(args):
     mapped = mapped.groupby(level=0, sort=False).sum()
     mapped.index = pd.Index(mapped.index.astype(str), dtype=object, name=None)
     shared = mapped.index.intersection(ref_genes)
-    bulk_id = args.bulk_id or _strip(Path(args.out).name, '.bulk.parquet') or Path(args.out).stem
     frac = len(shared) / len(ref_genes) if len(ref_genes) else 0.0
     report = pd.DataFrame([{'bulk_id': bulk_id, 'n_genes_input': n_input, 'n_genes_mapped': int(len(mapped)),
                             'n_genes_shared': int(len(shared)), 'fraction_of_reference': float(frac),
                             'n_samples': int(mapped.shape[1])}])
     _files.write_tsv(report, args.report)
-    if frac < args.min_overlap or not len(shared):
+    hint = "" if args.gene_map else "; does it need a gene map (probes to genes)?"
+    if not len(shared):
+        raise BadInput(f"{args.counts}: no gene of the bulk is in the reference ({len(ref_genes)} genes){hint}")
+    if frac < args.min_overlap:
         raise BadInput(f"{args.counts}: {len(shared)} of the reference's {len(ref_genes)} genes are in the bulk "
-                       f"({frac:.1%}), below --min-overlap {args.min_overlap:.0%}"
-                       + ("" if args.gene_map else "; does it need a gene map (probes to genes)?"))
-    _reference_io._write_table(_benchmark_io._bulk_table(mapped), Path(args.out))
+                       f"({frac:.1%}), below --min-overlap {args.min_overlap:.0%}{hint}")
+    _files.check_bulk_values(mapped.loc[shared], args.counts, over="the genes it shares with the reference")
+    _reference_io._write_table(_benchmark_io._bulk_table(mapped), _files.output(args.out))
     return EXIT_OK
 
 
@@ -406,6 +444,7 @@ def _cmd_simulate(args):
     from deconv.evaluation import cell_mixtures, profile_mixtures
     if args.n < 1:
         raise BadInput("--n must be at least 1")
+    _new_dir(args.out)
     name = args.name or SIMULATED_NAMES[args.kind]
     meta = _reference_io.read_metadata(args.reference)
     ref = _load_reference(args.reference)
@@ -503,15 +542,38 @@ def _read_run_bulk(path):
     return bulk
 
 
+def _invalid_estimate(np, est, bulk):
+    """Why an estimate is not a valid set of RNA fractions (one column per bulk sample, finite, >= 0, each column
+    summing to 1), or None."""
+    if [str(c) for c in est.columns] != [str(c) for c in bulk.columns]:
+        return "its columns are not the bulk's samples"
+    v = est.to_numpy(dtype=float)
+    if not np.isfinite(v).all():
+        cols = [str(c) for c, ok in zip(est.columns, np.isfinite(v).all(axis=0)) if not ok]
+        return f"sample(s) {cols[:5]} have values that are not finite numbers"
+    if (v < -1e-9).any():
+        return "it has negative fractions"
+    sums = v.sum(axis=0)
+    off = [f"{c} ({t:.6g})" for c, t in zip(est.columns, sums) if abs(t - 1) > 1e-6]
+    if off:
+        return f"sample(s) {off[:5]} do not sum to 1"
+    return None
+
+
 def _cmd_run(args):
     from deconv import _files, methods
+    import numpy as np
     prefix = args.out
-    bulk_id = args.bulk_id or (_strip(Path(prefix).name, f'.{args.method}') or Path(prefix).name)
-    Path(prefix).parent.mkdir(parents=True, exist_ok=True)
     try:
         spec = methods.spec(args.method)
     except ValueError as e:
         raise BadInput(str(e)) from None
+    name = Path(prefix).name
+    if '.' not in name or name.rsplit('.', 1)[1] != args.method:
+        raise BadInput(f"--out {prefix} must be <bulk_id>.{args.method}: merge and evaluate take the bulk_id and the "
+                       "method from the file names")
+    bulk_id = name.rsplit('.', 1)[0]
+    Path(prefix).parent.mkdir(parents=True, exist_ok=True)
     params = _params(args.params)
     if args.seed is not None and 'seed' in spec.parameters():
         if 'seed' in params and params['seed'] != args.seed:
@@ -547,13 +609,16 @@ def _cmd_run(args):
     except Exception as e:          # noqa: BLE001 - every failure of the method is recorded, the run goes on
         return finish(EXIT_METHOD_FAILED, f"{type(e).__name__}: {e}", traceback.format_exc())
     elapsed = time.time() - t0
+    bad = _invalid_estimate(np, est, bulk)
+    if bad:
+        return finish(EXIT_METHOD_FAILED, f"{args.method}: invalid estimate: {bad}")
     info = dict(method.info_)
     weights = info.pop('weights', None)
     if weights is not None:
         w = weights.copy()
         w.columns = [str(c) for c in w.columns]
         w.insert(0, 'metacell', [str(i) for i in w.index])
-        w.reset_index(drop=True).to_parquet(f"{prefix}.weights.parquet", index=False)
+        w.reset_index(drop=True).to_parquet(_files.output(f"{prefix}.weights.parquet"), index=False)
     info_out, dropped = _info_json(info)
     fr = est.copy()
     fr.columns = [str(c) for c in fr.columns]
@@ -607,26 +672,27 @@ def _cmd_evaluate(args):
     for p in args.info or []:
         name = Path(p).name
         if name.endswith('.info.json'):
-            infos.setdefault(_split_per_task(p, '.info.json')[1], {})
+            infos.setdefault(_check_bulk_part(p, '.info.json', bench.name), {})
         elif name.endswith('.weights.parquet'):
+            method = _check_bulk_part(p, '.weights.parquet', bench.name)
             w = pd.read_parquet(p)
             if 'metacell' not in w.columns:
                 raise BadInput(f"{p}: a weights table needs a `metacell` column")
             w = w.set_index('metacell')
             w.index = pd.Index(w.index, dtype=object)
             w.columns = pd.Index(w.columns, dtype=object)
-            infos.setdefault(_split_per_task(p, '.weights.parquet')[1], {})['weights'] = w
+            infos.setdefault(method, {})['weights'] = w
         else:
             raise BadInput(f"{p}: --info takes <bulk_id>.<method>.info.json and .weights.parquet files")
     rows, failed, scored = [], [], []
     seen = set()
     for p in sorted(args.fractions, key=lambda p: _split_per_task(p, '.fractions.tsv')[1]):
-        method = _split_per_task(p, '.fractions.tsv')[1]
+        method = _check_bulk_part(p, '.fractions.tsv', bench.name)
         if method in seen:
             raise BadInput(f"two fractions files for method {method!r}")
         seen.add(method)
-        est = _read_fractions(p)
         try:
+            est = _read_fractions(p)          # an unreadable table is a failure of this method, not of the run
             missing = [s for s in bench.bulk.columns if s not in est.columns]
             if missing:
                 raise ValueError(f"the fractions have no column(s) for benchmark sample(s) {missing[:5]}")
@@ -639,8 +705,7 @@ def _cmd_evaluate(args):
         except Exception as e:      # noqa: BLE001 - as evaluation.compare: one method's metrics do not stop the rest
             failed.append({'method': method, 'message': ' '.join(f"{type(e).__name__}: {e}".split())})
             _err(f"deconv evaluate: {bench.name} / {method}: metrics failed: {type(e).__name__}: {e}")
-    out = Path(args.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
+    out = _files.output(args.out)
     cols = ['benchmark', 'kind', 'method', 'sample', 'metric', 'value']
     _files.write_tsv(pd.DataFrame(rows, columns=cols), out)
     status_out = args.status_out or str(out.parent / f"{_strip(out.name, '.metrics.tsv') or out.stem}"
@@ -672,12 +737,15 @@ def _merge_fractions(args):
     from deconv import _files
     status = {}
     for p in args.status or []:
+        key = _split_per_task(p, '.status.json')           # every file is keyed by its name, as run writes them
         s = _files.read_json(p, 'status file')
         if not isinstance(s, dict) or any(k not in s for k in ('bulk_id', 'method', 'status')):
             raise BadInput(f"{p}: a status file needs bulk_id, method and status")
+        if (s['bulk_id'], s['method']) != key:
+            raise BadInput(f"{p}: the file is named for {key} but holds the status of "
+                           f"{(s['bulk_id'], s['method'])}")
         if s['status'] not in ('ok', 'skipped', 'failed'):
             raise BadInput(f"{p}: unknown status {s['status']!r}")
-        key = (s['bulk_id'], s['method'])
         if key in status:
             raise BadInput(f"two status files for {key}")
         status[key] = (s['status'], s.get('message', '') or '')
@@ -686,8 +754,9 @@ def _merge_fractions(args):
         if key in status:
             raise BadInput(f"{args.skipped}: {key} was skipped before DECONVOLVE but also has a status file")
         status[key] = ('skipped', d['reason'])
-    for d in _pairs_json(args.planned, 'planned pairs', False):
-        status.setdefault((d['bulk_id'], d['method']), ('failed', KILLED))
+    planned = {(d['bulk_id'], d['method']) for d in _pairs_json(args.planned, 'planned pairs', False)}
+    for key in sorted(planned):
+        status.setdefault(key, ('failed', KILLED))
 
     frames, have = [], set()
     for p in args.fractions or []:
@@ -705,10 +774,14 @@ def _merge_fractions(args):
     missing = [k for k, (s, _) in status.items() if s == 'ok' and k not in have]
     if missing:
         raise BadInput(f"status ok but no fractions file for {missing[:3]}")
+    if args.planned:
+        unplanned = sorted(k for k in status if k not in planned)
+        if unplanned:
+            _err(f"deconv merge: warning: {len(unplanned)} pair(s) not in --planned are included, e.g. "
+                 f"{unplanned[:3]}")
     cols = ['bulk_id', 'sample', 'method', 'cell_type', 'fraction']
     fr = pd.concat([f for _, f in sorted(frames, key=lambda x: x[0])], ignore_index=True)[cols] if frames \
         else pd.DataFrame(columns=cols)
-    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     _files.write_tsv(fr, args.out)
     st = pd.DataFrame([{'bulk_id': b, 'method': m, 'status': s, 'reason': r}
                        for (b, m), (s, r) in sorted(status.items())],
@@ -741,22 +814,55 @@ def _merge_metrics(args):
     else:
         summary = pd.DataFrame(columns=['method'])
     _files.write_tsv(summary, args.summary)
-    rows = []
+    rows, evaluated = [], set()
     for p in sorted(args.evaluate_status or []):
         s = _files.read_json(p, 'evaluate status file')
         if not isinstance(s, dict) or 'benchmark' not in s or not isinstance(s.get('failed'), list):
             raise BadInput(f"{p}: an evaluate status file needs `benchmark` and a `failed` list")
+        if s['benchmark'] in evaluated:
+            raise BadInput(f"two evaluate status files for benchmark {s['benchmark']!r}")
+        evaluated.add(s['benchmark'])
         rows += [{'benchmark': s['benchmark'], 'method': f['method'], 'message': f['message']} for f in s['failed']]
+    planned = _planned_benchmarks(args.planned)
+    if planned is not None:
+        # a planned benchmark without a status was never evaluated: every method was skipped or failed on it (so
+        # no evaluate task was created), or the task was killed. Recorded, so that it does not just disappear.
+        for b in sorted(planned - evaluated):
+            rows.append({'benchmark': b, 'method': '', 'message': NOT_EVALUATED})
+        unplanned = sorted(evaluated - planned)
+        if unplanned:
+            _err(f"deconv merge: warning: benchmark(s) {unplanned[:3]} are not in --planned; included")
+    rows.sort(key=lambda r: (r['benchmark'], r['method']))
     _files.write_tsv(pd.DataFrame(rows, columns=['benchmark', 'method', 'message']), args.status_out)
+    n_missing = sum(r['message'] == NOT_EVALUATED for r in rows)
+    if n_missing:
+        _err(f"deconv merge: {n_missing} planned benchmark(s) were not evaluated; see {args.status_out}")
     return EXIT_OK
 
 
+def _planned_benchmarks(path):
+    """--planned of the metrics mode: a JSON list of benchmark names, or of objects with a `benchmark` key."""
+    from deconv import _files
+    if path is None:
+        return None
+    data = _files.read_json(path, 'planned benchmarks')
+    if not isinstance(data, list):
+        raise BadInput(f"{path}: the planned benchmarks must be a JSON list")
+    out = set()
+    for i, d in enumerate(data):
+        b = d.get('benchmark') if isinstance(d, dict) else d
+        if not isinstance(b, str) or not b:
+            raise BadInput(f"{path}: entry {i} of the planned benchmarks must be a name or {{\"benchmark\": name}}")
+        out.add(b)
+    return out
+
+
 def _cmd_merge(args):
-    fr = args.fractions is not None or args.status is not None or args.planned or args.skipped
-    me = args.metrics is not None or args.evaluate_status is not None or args.summary
+    fr = args.fractions is not None or args.status is not None or args.skipped is not None
+    me = args.metrics is not None or args.evaluate_status is not None or args.summary is not None
     if fr == me:
-        raise BadInput("merge takes either --fractions/--status/--planned/--skipped (fractions) or "
-                       "--metrics/--evaluate-status/--summary (metrics)")
+        raise BadInput("merge takes either --fractions/--status/--skipped (fractions) or "
+                       "--metrics/--evaluate-status/--summary (metrics), each with an optional --planned")
     if fr:
         return _merge_fractions(args)
     if not args.summary:
@@ -795,8 +901,9 @@ def _cmd_plot(args):
 
 # --- parser ----------------------------------------------------------------------------------------------------------
 
-EPILOG = """exit codes: 0 done, 2 bad input, 3 method not applicable, 4 method failed (run writes 3 and 4 to its
-status file and exits 0), 1 missing optional dependency. Files and columns: README, "Command line"."""
+EPILOG = """exit codes: 0 done, 1 missing optional dependency or unexpected error (please report it), 2 bad input,
+3 method not applicable, 4 method failed (run writes 3 and 4 to its status file and exits 0). Files and columns:
+README, "Command line"."""
 
 
 def build_parser():
@@ -811,7 +918,8 @@ def build_parser():
         return s
 
     m = cmd('methods', _cmd_methods, 'list the methods and their requirements',
-            'List the registered methods: what each needs (cells, metacells, minimum reference and bulk samples), '
+            'List the registered methods: what each needs (cells, metacells, minimum reference and bulk samples, '
+            'minimum cell types), '
             'whether it returns metacell weights, and its default parameters (with --json).')
     m.add_argument('--json', action='store_true', help='machine-readable output (format_version 1)')
 
@@ -822,8 +930,8 @@ def build_parser():
     v.add_argument('--samplesheet', required=True, help='CSV/TSV with bulk_id, counts and optionally platform, '
                    'gene_id_type, benchmark_kind, truth')
     v.add_argument('--reference', required=True, help='the .h5ad atlas')
-    v.add_argument('--keys', required=True, help='JSON with cell_type_key, sample_key, counts_layer (null: .X) '
-                   'and optionally latent_key')
+    v.add_argument('--keys', required=True, help='JSON with cell_type_key, sample_key, counts_layer (required; '
+                   'null for .X) and optionally latent_key and maturity_key')
     v.add_argument('--groups', help='table cell_type, group (to check the groups of expected ground truths)')
     v.add_argument('--platform-annotations', help='table platform, annotation (path to a probe, gene table)')
     v.add_argument('--min-cells', type=int, default=200, help='only to warn about ground-truth cell types the '
@@ -868,14 +976,15 @@ def build_parser():
 
     pb = cmd('prepare-bulk', _cmd_prepare_bulk, "map a bulk table to the reference's genes",
              'Read a bulk table (an ID column, then samples), map probes to genes with --gene-map, sum duplicated '
-             'genes and write it as parquet, with a one-row overlap report. Values are kept as they are.')
+             'genes and write it as parquet, with a one-row overlap report. Values are kept as they are; negative '
+             'values and samples that are all zero over the shared genes are bad input, and values that look '
+             'log-transformed warn.')
     pb.add_argument('--counts', required=True, help='bulk table (CSV/TSV, optionally .gz)')
     pb.add_argument('--reference', required=True, help='saved reference (only its genes are read)')
     pb.add_argument('--gene-map', help='table probe, gene')
     pb.add_argument('--min-overlap', type=float, default=0.5, help='minimum fraction of reference genes found in '
                     'the bulk (default 0.5)')
-    pb.add_argument('--bulk-id', help='bulk_id for the report (default: --out without .bulk.parquet)')
-    pb.add_argument('--out', required=True, help='<bulk_id>.bulk.parquet')
+    pb.add_argument('--out', required=True, help='<bulk_id>.bulk.parquet (the bulk_id of the report comes from it)')
     pb.add_argument('--report', required=True, help='<bulk_id>.overlap.tsv')
 
     sm = cmd('simulate', _cmd_simulate, 'simulate a benchmark with known fractions',
@@ -896,15 +1005,15 @@ def build_parser():
     r = cmd('run', _cmd_run, 'run one method on one bulk',
             'Run a method on a bulk and write <out>.fractions.tsv, <out>.info.json, <out>.weights.parquet (metacell '
             'methods) and always <out>.status.json. A method that is not applicable (status skipped) or fails '
-            '(status failed) is recorded there and the command exits 0.')
+            '(status failed, also for an estimate that is not finite, non-negative and summing to 1 per sample) is '
+            'recorded there and the command exits 0.')
     r.add_argument('--method', required=True, help='a name from deconv methods')
     r.add_argument('--params', help='JSON object of parameters, inline or a file (default {})')
     r.add_argument('--reference', required=True, help='saved reference')
     r.add_argument('--bulk', required=True, help='<bulk_id>.bulk.parquet, or a benchmark directory')
-    r.add_argument('--bulk-id', help='bulk_id for the status (default: --out without .<method>)')
     r.add_argument('--seed', type=int, help="the method's seed, for the methods that have one (default: the "
                    "method's default, 0)")
-    r.add_argument('--out', required=True, help='prefix of the outputs, <bulk_id>.<method>')
+    r.add_argument('--out', required=True, help='prefix of the outputs, exactly <bulk_id>.<method>')
 
     e = cmd('evaluate', _cmd_evaluate, "score every method's fractions on one benchmark",
             'Score the fractions of every method on one benchmark: a directory written by simulate (or '
@@ -915,18 +1024,20 @@ def build_parser():
     e.add_argument('--kind', choices=['truth', 'expected', 'pairs', 'order'], help='user benchmark: its kind')
     e.add_argument('--name', help='benchmark name (default: from benchmark.json, or the bulk file name)')
     e.add_argument('--reference', required=True, help='the reference these fractions were estimated with')
-    e.add_argument('--fractions', required=True, nargs='+', help='<bulk_id>.<method>.fractions.tsv files')
+    e.add_argument('--fractions', required=True, nargs='+', help='<bulk_id>.<method>.fractions.tsv files, with '
+                   'bulk_id the benchmark name')
     e.add_argument('--info', nargs='*', help='<bulk_id>.<method>.info.json and .weights.parquet files')
     e.add_argument('--out', required=True, help='<bulk_id>.metrics.tsv')
     e.add_argument('--status-out', help='default: <bulk_id>.evaluate_status.json next to --out')
 
     g = cmd('merge', _cmd_merge, 'merge per-task fractions, or per-benchmark metrics',
             'Fractions: --fractions, --status, --planned, --skipped → --out fractions.tsv and --status-out '
-            'methods_status.tsv. Metrics: --metrics, --evaluate-status → --out metrics.tsv, --summary summary.tsv and '
-            '--status-out evaluate_status.tsv.')
+            'methods_status.tsv. Metrics: --metrics, --evaluate-status, --planned → --out metrics.tsv, --summary '
+            'summary.tsv and --status-out evaluate_status.tsv.')
     g.add_argument('--fractions', nargs='*', help='<bulk_id>.<method>.fractions.tsv files')
     g.add_argument('--status', nargs='*', help='<bulk_id>.<method>.status.json files')
-    g.add_argument('--planned', help='JSON list of {bulk_id, method} sent to run')
+    g.add_argument('--planned', help='fractions: JSON list of {bulk_id, method} sent to run; metrics: JSON list '
+                   'of the benchmarks to evaluate (names or {benchmark})')
     g.add_argument('--skipped', help='JSON list of {bulk_id, method, reason} dropped before run')
     g.add_argument('--metrics', nargs='*', help='<id>.metrics.tsv files')
     g.add_argument('--evaluate-status', nargs='*', help='<id>.evaluate_status.json files')
@@ -949,9 +1060,16 @@ def main(argv=None):
     except ImportError as e:
         _err(f"deconv {args.command}: error: {e}")
         return EXIT_ERROR
-    except (ValueError, TypeError, FileNotFoundError, FileExistsError, NotADirectoryError, IsADirectoryError) as e:
+    except (ValueError, TypeError, OSError) as e:
+        # bad input: BadInput and the library's ValueErrors, and any file that cannot be read or written (missing,
+        # permissions, a directory instead of a file); the message names the file
         _err(f"deconv {args.command}: error: {e}")
         return EXIT_BAD_INPUT
+    except Exception as e:          # noqa: BLE001 - a bug: say so, with the traceback
+        _err(f"deconv {args.command}: unexpected error, please report it: {type(e).__name__}: "
+             f"{' '.join(str(e).split())}")
+        traceback.print_exc()
+        return EXIT_ERROR
 
 
 if __name__ == '__main__':
