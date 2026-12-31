@@ -172,8 +172,17 @@ class Reference:
 
     @classmethod
     def from_anndata(cls, adata, cell_type_key, sample_key=None, layer='counts', **kw):
-        """AnnData with raw counts in `layer` (in .X if layer is None); cell type and sample are .obs columns."""
+        """AnnData with raw counts in `layer` (in .X if layer is None); cell type and sample are .obs columns.
+
+        A sample of the matrix is checked as the command line does (see "Command line" in the README): negative or
+        non-finite values raise a ValueError; values that look log-normalised (all <= 30, some not integers) or
+        other non-integer values only warn."""
+        from deconv import _files
         X = adata.layers[layer] if layer else adata.X
+        where = f"layers[{layer!r}]" if layer else '.X'
+        hint = "pass the raw counts (layer=<the raw-counts layer>, or layer=None for .X)"
+        _files.check_count_values(_files.sample_counts(X), f"from_anndata: {where}", allow_non_integer=True,
+                                  hint=hint, allowed=f"the Python API only warns; {hint}")
         s = adata.obs[sample_key].astype(str).to_numpy() if sample_key else None
         return cls.from_counts(X, adata.var_names, adata.obs[cell_type_key].astype(str).to_numpy(), s, **kw)
 
