@@ -12,6 +12,7 @@ import json
 import shutil
 import subprocess
 import sys
+from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
@@ -799,7 +800,8 @@ def test_help_documents_every_subcommand(capsys):
         assert c in out
     with pytest.raises(SystemExit) as e:
         main(['--version'])
-    assert e.value.code == 0 and capsys.readouterr().out.startswith('deconv ')
+    # the installed package takes its version from __init__.py (pyproject.toml, tool.hatch.version)
+    assert e.value.code == 0 and capsys.readouterr().out == f"deconv {version('deconv')}\n"
 
 
 def test_unreadable_file_is_bad_input(saved, tmp_path, capsys):

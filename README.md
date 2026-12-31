@@ -354,7 +354,7 @@ deconv methods --json     # the same, machine-readable, with default parameters
 ```json
 {
   "format_version": 1,
-  "deconv_version": "0.1.0",
+  "deconv_version": "0.2.0",
   "methods": {
     "metacells_l1": {
       "class": "MetacellGraph",
