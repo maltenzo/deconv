@@ -9,7 +9,7 @@ from pathlib import Path
 import pandas as pd
 from scipy.io import mmwrite
 
-from deconv.methods.base import Method, as_frame
+from deconv.methods.base import Method, NotApplicable, as_frame
 
 
 class BayesPrism(Method):
@@ -35,7 +35,7 @@ class BayesPrism(Method):
 
     def estimate(self, ref, bulk):
         if ref.cells is None:
-            raise ValueError("BayesPrism needs ref.cells (per-cell counts)")
+            raise NotApplicable("BayesPrism needs ref.cells (per-cell counts)")
         self.info_ = {}
         bulk = as_frame(bulk)
         cells = ref.cells

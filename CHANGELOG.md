@@ -7,9 +7,22 @@
 - `Reference.save(path)` and `Reference.load(path)`: a reference as a directory of parquet tables, sparse cells and
   `metadata.json`, with a format version checked on load. A loaded reference gives exactly the same estimates. The
   format is described in the README.
+- Method registry: `methods.by_name(name, **params)` builds a method of the catalog by name (an unknown name or
+  parameter raises an error listing the valid ones); `methods.requirements(name)` says what it needs to run (cells,
+  metacells, minimum reference and bulk samples, extras, external programs) and `methods.unmet(name, ref, bulk)`
+  whether a reference and a bulk meet it. `methods.names()`, `methods.spec(name)` and `methods.describe()` list them.
+- `GeneFactor`'s `base` can be given by registry name (`base='bisque'`, also in JSON params); its requirements
+  include those of the `base` method.
+- `methods.NotApplicable`, a `ValueError` raised when a method cannot run on its input (Bisque or BayesPrism
+  without cells, a metacell method without metacells, Bisque with fewer than 2 reference or bulk samples).
+- A `deconv` command (also `python -m deconv`) with one subcommand, `deconv methods [--json]`, which lists the
+  methods and their requirements.
 
 ### Changed
 
+- `catalog()` is built from the registry; it returns the same methods with the same parameters.
+- The errors for a missing `ref.cells`, a missing `ref.metacells` and too few samples in Bisque are now
+  `NotApplicable` (still a `ValueError`).
 - `pyarrow` is now a core dependency (it was in the `atlas` extra), because saving and loading a reference needs it.
 - `Reference.by_sample` and `Metacells.cpm` are always stored as a single float64 block with a fixed memory layout,
   so that results do not depend on how the table was built or read. For tables pandas holds as a single block (any

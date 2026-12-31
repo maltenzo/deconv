@@ -106,10 +106,10 @@ whatever each method exposes: weights, factors, edges, iterations.
 |---|---|---|---|
 | `NNLS(genes='markers'\|'expressed')` | NNLS with each gene divided by its mean | — | 27, 29 |
 | `DWLS()` | least squares with weights 1/(S·x)², capped for stability | — | 29 |
-| `MuSiC()` | NNLS weighted by the between-sample variance of the reference | ≥ 2 samples in the ref | 29 |
-| `Bisque(transform=True)` | maps each bulk gene to the scale of the reference; sum-to-one NNLS | `cells`; ≥ 2 bulk samples | 31 |
+| `MuSiC()` | NNLS weighted by the between-sample variance of the reference | (advice) ≥ 2 reference samples | 29 |
+| `Bisque(transform=True)` | maps each bulk gene to the scale of the reference; sum-to-one NNLS | `cells`; ≥ 2 reference and ≥ 2 bulk samples (with `transform=True`) | 31 |
 | `DeMixSC(discrepant=...)` | down-weights genes that are discrepant between platforms | discrepant genes (`discrepant_genes(a, b)`) | 31 |
-| `GeneFactor(base=..., learn_on=...)` | learns one factor per gene and applies it before another method | ≥ 2 samples from the same platform | 37 |
+| `GeneFactor(base=..., learn_on=...)` | learns one factor per gene and applies it before another method | (advice) ≥ 2 samples from the same platform; plus whatever `base` needs | 37 |
 | `MetacellGraph(lam=1, genes='markers'\|'variable')` | one weight per metacell, smoothed with the kNN Laplacian. To read maturity, `genes='variable'` (see below) | `metacells` | 32, 34, 36 |
 | `ConfusablePairs(gamma=1)` | shrinks the split within pairs of cell types that NNLS confuses | — | 35 |
 | `NeighborSamples(mu=1, level='cell_types'\|'metacells')` | all samples together, neighbours alike (the idea behind CARD) | an order or graph between samples | 33 (test 4) |
@@ -123,6 +123,69 @@ across its metacells (`genes.variable_within_types`). Cell-type markers barely c
 Spearman rises from 0.815 to 0.941 and the plateau of the young sections disappears; on the simulated control the
 error drops. It is not the default because it worsens the cell-type estimate on one benchmark (GSE7636: 0.16 → 0.59).
 Thesis experiments 20 to 22, branch `programas-genes`.
+
+#### Methods by name and their requirements
+
+Every method of `catalog()` (and `bayesprism`) is registered by name with what it needs to run:
+
+```python
+m = methods.by_name('metacells_l1', k=15)          # MetacellGraph(lam=1, k=15); unknown names or parameters raise
+methods.requirements('bisque')                      # Requirements(cells=True, metacells=False,
+                                                    #   min_reference_samples=2, min_bulk_samples=2, ...)
+methods.unmet('bisque', ref, bulk)                  # [] if it can run, otherwise the reasons
+```
+
+| Name | Class | Needs to run | Metacell weights in `info_` |
+|---|---|---|---|
+| `nnls_markers`, `nnls_expressed`, `dwls`, `music`, `demixsc_unadjusted`, `gene_factor`, `confusable_pairs` | `NNLS`, `DWLS`, `MuSiC`, `DeMixSC`, `GeneFactor`, `ConfusablePairs` | — | no |
+| `bisque` | `Bisque` | `cells`; ≥ 2 reference samples and ≥ 2 bulk samples (only with `transform=True`, the default) | no |
+| `metacells_l0`, `metacells_l1` | `MetacellGraph` | `metacells` | yes |
+| `bayesprism` (not in `catalog()` by default) | `BayesPrism` | `cells`; `Rscript` with the BayesPrism R package | no |
+
+These are the hard requirements, the ones the methods check: a method whose requirements are met runs, and one
+whose requirements are not met raises `methods.NotApplicable` (a `ValueError`). The "Needs" column of the table
+above also lists advice: MuSiC and GeneFactor run on one sample, but work as intended with several.
+
+`gene_factor` takes its `base` method by registry name (`methods.by_name('gene_factor', base='bisque')`, or
+`"base": "bisque"` in a JSON params file) or as a `Method`, and adds the requirements of that method. Its `learn_on`
+(a bulk to learn the factor on) is a DataFrame, so it can only be set from Python.
+
+### Command line
+
+Installing the package adds a `deconv` command (also `python -m deconv`). For now it has one subcommand:
+
+```bash
+deconv methods            # table of the methods and what they need
+deconv methods --json     # the same, machine-readable, with default parameters
+```
+
+```json
+{
+  "format_version": 1,
+  "deconv_version": "0.1.0",
+  "methods": {
+    "metacells_l1": {
+      "class": "MetacellGraph",
+      "description": "One weight per metacell, smoothed over the kNN graph of metacells",
+      "in_default_catalog": true,
+      "requires": {"cells": false, "metacells": true, "min_reference_samples": 1, "min_bulk_samples": 1,
+                   "python_extras": [], "external": []},
+      "returns_metacell_weights": true,
+      "default_params": {"lam": 1, "genes": "markers", "k": 10, "tol": 1e-07, "max_iter": 20000,
+                         "n_variable": 3000},
+      "notes": ""
+    }
+  }
+}
+```
+
+`methods` is keyed by name, in catalog order. A method can run on a reference and a bulk when: `requires.cells`
+implies the reference has cells, `requires.metacells` implies it has metacells, the reference has at least
+`min_reference_samples` samples and the bulk at least `min_bulk_samples` columns (for a saved reference,
+`has_cells`, `has_metacells` and `n_samples` in its `metadata.json`). `python_extras` are extras of this package
+(`pip install "deconv[extra]"`) and `external` are programs outside Python. The requirements are those of the
+default parameters. Exit codes, shared by the subcommands to come: 0 done, 2 bad input, 3 method not applicable to
+this input, 4 the method failed.
 
 ### Evaluation (`deconv.evaluation`)
 

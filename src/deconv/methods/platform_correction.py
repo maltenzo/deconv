@@ -7,7 +7,7 @@ from scipy.optimize import nnls
 from scipy.sparse import csr_matrix
 
 from deconv import solvers
-from deconv.methods.base import Method
+from deconv.methods.base import Method, NotApplicable
 from deconv.methods.classic import NNLS
 
 
@@ -37,7 +37,7 @@ class Bisque(Method):
     def _estimate(self, ref, B, genes):
         cells = ref.cells
         if cells is None:
-            raise ValueError("Bisque needs ref.cells (per-cell counts)")
+            raise NotApplicable("Bisque needs ref.cells (per-cell counts)")
         genes = [g for g in genes if g in set(cells.genes)]
         types = list(ref.cell_types)
         k = np.isin(cells.cell_type, types)
@@ -56,9 +56,9 @@ class Bisque(Method):
         Bg = Bg / Bg.sum() * 1e6
         if self.transform:
             if Bg.shape[1] < 2:
-                raise ValueError("Bisque needs at least 2 bulk samples")
+                raise NotApplicable("Bisque needs at least 2 bulk samples")
             if len(ref.samples) < 2:
-                raise ValueError("Bisque needs at least 2 samples in the reference (with only one, every bulk "
+                raise NotApplicable("Bisque needs at least 2 samples in the reference (with only one, every bulk "
                                  "sample would get the same composition)")
             Ytr = R @ ref.cell_fractions_by_sample().loc[types].to_numpy()
             Y = np.full(Bg.shape, np.nan)
