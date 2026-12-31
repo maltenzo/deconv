@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 from scipy.optimize import nnls
 
-from deconv import Cells, Reference, evaluation, methods, solvers
+from deconv import Cells, Metacells, Reference, evaluation, methods, solvers
 
 TOL = 0.02
 
@@ -255,3 +255,25 @@ def test_dwls_with_one_gene_is_not_applicable(ref, mixture):
         methods.DWLS(genes=g[:1]).estimate(ref, mixture[0])
     est = methods.DWLS(genes=g[:2]).estimate(ref, mixture[0])
     assert np.allclose(est.sum(), 1)
+
+
+def test_metacells_build_with_maturity(atlas):
+    X, genes, cell_type, sample, mat, lat = atlas
+    mc = Metacells.build(X, genes, cell_type, lat, cells_per_metacell=40, min_cells=100, maturity=mat)
+    plain = Metacells.build(X, genes, cell_type, lat, cells_per_metacell=40, min_cells=100)
+    pd.testing.assert_frame_equal(mc.meta.drop(columns='maturity'), plain.meta)
+    pd.testing.assert_frame_equal(mc.cpm, plain.cpm)
+    # each metacell's maturity is the mean over its cells: weighted by n_cells it gives the mean of each cell type
+    m = (mc.meta['maturity'] * mc.meta['n_cells']).groupby(mc.meta['cell_type']).sum() / \
+        mc.meta.groupby('cell_type')['n_cells'].sum()
+    assert np.allclose(m, pd.Series(mat).groupby(cell_type).mean())
+
+
+def test_synthetic_atlas_matches_reference():
+    pytest.importorskip('anndata')
+    from deconv import synthetic
+    ad = synthetic.atlas(n_genes=100, cells_per_type=60)
+    ref = synthetic.reference(n_genes=100, cells_per_type=60)
+    r = Reference.from_anndata(ad, 'cell_type', 'sample', min_cells=50)
+    pd.testing.assert_frame_equal(r.by_sample, ref.by_sample)
+    assert ad.obsm['X_latent'].shape == (ad.n_obs, 3) and ad.obs['maturity'].between(0, 1).all()

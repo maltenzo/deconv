@@ -258,6 +258,22 @@ def read_metadata(path):
     return meta
 
 
+def read_genes(path):
+    """Gene IDs of a saved reference (the columns of by_sample.parquet), read from the parquet schema without
+    loading the reference."""
+    import pyarrow.parquet as pq
+    path = Path(path)
+    read_metadata(path)
+    f = path / BY_SAMPLE
+    if not f.is_file():
+        raise FileNotFoundError(f"{path}: incomplete saved reference, missing {BY_SAMPLE}")
+    names = pq.read_schema(f).names
+    keys = ['sample', 'cell_type', 'n_cells']
+    if names[:3] != keys:
+        raise ValueError(f"{f}: the first columns should be {keys}, found {names[:3]}")
+    return pd.Index(names[3:], dtype=object)
+
+
 def load(path):
     from deconv.reference import Cells, Metacells, Reference
     path = Path(path)
