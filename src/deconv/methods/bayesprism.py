@@ -58,6 +58,7 @@ class BayesPrism(Method):
             if r.returncode != 0:
                 raise RuntimeError(f"BayesPrism failed:\n{r.stderr[-3000:]}")
             theta = pd.read_csv(d / "theta.csv", index_col=0)
+            self.info_['n_genes'] = int((d / "n_genes.txt").read_text())
         finally:
             if not self.keep_files:
                 shutil.rmtree(d, ignore_errors=True)

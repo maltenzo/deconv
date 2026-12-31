@@ -79,6 +79,11 @@ published container image.
   tests and the example notebooks are no longer in the image, and there is no runscript: run
   `apptainer exec <image> python my_script.py`.
 
+### Fixed
+
+- `BayesPrism` records in `info_['n_genes']` the genes it used, like the other methods; `deconv run` wrote
+  `"n_genes": null` for it.
+
 ## 0.1.0 — 2026-12-30
 
 First release. The package as used in the thesis, with its whole API translated to English.
