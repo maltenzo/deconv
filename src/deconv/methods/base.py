@@ -7,7 +7,7 @@ import pandas as pd
 
 class NotApplicable(ValueError):
     """The method cannot run on this input: the reference lacks cells or metacells, or there are too few reference
-    or bulk samples. The input is not wrong, it just does not suit this method (EDITH records the pair as skipped,
+    or bulk samples or cell types. The input is not wrong, it just does not suit this method (EDITH records the pair as skipped,
     exit code 3). A subclass of ValueError, so code that caught ValueError still works."""
 
 

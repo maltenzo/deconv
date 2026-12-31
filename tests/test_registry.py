@@ -18,20 +18,42 @@ from deconv.cli import main
 from deconv.methods import NotApplicable
 
 ALL = methods.names()
-CONTRACT_KEYS = {'cells', 'metacells', 'min_reference_samples', 'min_bulk_samples', 'python_extras', 'external'}
+CONTRACT_KEYS = {'cells', 'metacells', 'min_reference_samples', 'min_bulk_samples', 'min_cell_types',
+                 'python_extras', 'external'}
 
 
-def _minimal(ref, bulk, r, *, cells=None, metacells=None, n_ref=None, n_bulk=None):
+def _minimal(ref, bulk, r, *, cells=None, metacells=None, n_ref=None, n_bulk=None, n_types=None):
     """Reference and bulk with exactly what `r` asks for; keyword arguments override one aspect to violate it.
-    Builds new objects: the session-scoped `ref` is not modified."""
+    The cell types are all those of `ref` (at least `min_cell_types`), unless `n_types` asks for fewer. Builds new
+    objects: the session-scoped `ref` is not modified."""
     cells = r.cells if cells is None else cells
     metacells = r.metacells if metacells is None else metacells
     n_ref = r.min_reference_samples if n_ref is None else n_ref
     n_bulk = r.min_bulk_samples if n_bulk is None else n_bulk
     small = ref.with_samples(list(ref.samples[:n_ref]))           # filters cells, drops metacells
     small = small.replace(cells=small.cells if cells else None, metacells=ref.metacells if metacells else None)
-    assert len(small.samples) == n_ref and list(small.cell_types) == list(ref.cell_types)
+    if n_types is not None:
+        small = _first_cell_types(small, n_types)
+    assert len(small.samples) == n_ref
+    assert list(small.cell_types) == list(ref.cell_types if n_types is None else ref.cell_types[:n_types])
     return small, bulk.iloc[:, :n_bulk]
+
+
+def _first_cell_types(ref, n):
+    """A new Reference with only the first `n` cell types (and their cells and metacells)."""
+    from deconv.reference import Cells, Metacells, Reference
+    keep = list(ref.cell_types[:n])
+    rows = ref.by_sample.index.get_level_values('cell_type').isin(keep)
+    cells = mc = None
+    if ref.cells is not None:
+        c = ref.cells
+        k = np.isin(c.cell_type, keep)
+        cells = Cells(c.X[k], c.genes, c.cell_type[k], c.sample[k])
+    if ref.metacells is not None:
+        k = ref.metacells.meta['cell_type'].isin(keep).to_numpy()
+        mc = Metacells(ref.metacells.meta[k], ref.metacells.cpm[k])
+    return Reference(ref.by_sample[rows], ref.n_cells[rows], min_cells=ref.min_cells, cells=cells, metacells=mc,
+                     exclude=ref.exclude, groups=ref.groups, cpm_over=ref.cpm_over)
 
 
 def _violations(r):
@@ -45,6 +67,8 @@ def _violations(r):
         v['min_reference_samples'] = {'n_ref': r.min_reference_samples - 1}
     if r.min_bulk_samples > 1:
         v['min_bulk_samples'] = {'n_bulk': r.min_bulk_samples - 1}
+    if r.min_cell_types > 1:
+        v['min_cell_types'] = {'n_types': r.min_cell_types - 1}
     return v
 
 
@@ -146,7 +170,19 @@ def test_every_runtime_check_is_declared():
     """The methods with run-time checks are those declaring something: a method declaring nothing must run on one
     reference sample without cells or metacells and one bulk sample (test_meeting_requirements_runs)."""
     declared = {n for n in ALL if _violations(methods.requirements(n))}
-    assert declared == {'bisque', 'metacells_l0', 'metacells_l1', 'bayesprism'}
+    assert declared == {'bisque', 'metacells_l0', 'metacells_l1', 'bayesprism', 'nnls_markers', 'dwls',
+                        'gene_factor', 'confusable_pairs'}
+    on_markers = {n for n in ALL if methods.by_name(n).genes == 'markers'}
+    assert {n for n in ALL if methods.requirements(n).min_cell_types == 2} == on_markers | {'gene_factor'}
+
+
+def test_min_cell_types_depends_on_the_gene_selection():
+    assert methods.requirements('nnls_markers').min_cell_types == 2
+    assert methods.requirements('nnls_markers', genes='expressed').min_cell_types == 1
+    assert methods.requirements('metacells_l1', genes='variable').min_cell_types == 1
+    # gene_factor learns on its own genes and runs its base on the corrected bulk: both count
+    assert methods.requirements('gene_factor', genes='expressed').min_cell_types == 2          # base nnls_markers
+    assert methods.requirements('gene_factor', genes='expressed', base='nnls_expressed').min_cell_types == 1
 
 
 def test_bisque_without_transform_runs_on_one_sample(ref, mixture):
