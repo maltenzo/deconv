@@ -25,6 +25,15 @@
   `Benchmark.ground_truth_table()` gives that table. Formats in the README, "Saving and loading a benchmark".
 - `Benchmark.check_against(ref)`: a `truth` cell type or `expected` group that the reference does not have raises
   an error with the closest spellings, instead of being dropped silently by the metrics.
+- The `deconv` command has the subcommands of a pipeline, one per step, each reading and writing files:
+  `validate`, `build-reference`, `metacells`, `prepare-bulk`, `simulate`, `run`, `evaluate`, `merge` and `plot`
+  (plus `--version`). Exit codes: 0 done, 2 bad input, 3 method not applicable, 4 method failed; `run` records 3
+  and 4 in its status file and exits 0, and `evaluate` records the methods whose metrics failed and exits 0. Every
+  random step takes `--seed`, and every output that records parameters keeps them in `provenance`. Files and
+  options in the README, "Command line".
+- `synthetic.atlas()`: the cells of `synthetic.reference()` as an AnnData, with a latent space and a maturity per
+  cell, to try the command line.
+- `Metacells.build(..., maturity=values)` adds a `maturity` column to the metacells, the mean over their cells.
 
 ### Changed
 

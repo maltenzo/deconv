@@ -152,7 +152,157 @@ above also lists advice: MuSiC and GeneFactor run on one sample, but work as int
 
 ### Command line
 
-Installing the package adds a `deconv` command (also `python -m deconv`). For now it has one subcommand:
+Installing the package adds a `deconv` command (also `python -m deconv`). Each subcommand does one task, reading
+and writing files, so that a pipeline can run one per step (it is what
+[EDITH](https://github.com/maltenzo/EDITH) does). `deconv --help` and `deconv <command> --help` list every option.
+
+```bash
+deconv validate --samplesheet samplesheet.csv --reference atlas.h5ad --keys keys.json \
+    --out samplesheet.validated.csv --manifest input_manifest.json
+deconv build-reference --atlas atlas.h5ad --cell-type-key celltype --sample-key sample --layer counts \
+    --cells-per-type 300 --seed 0 --out reference/             # also writes reference_summary.tsv
+deconv metacells --atlas atlas.h5ad --reference reference/ --latent-key X_scVI --seed 0 --out reference_mc/
+deconv prepare-bulk --counts wt.tsv --reference reference/ --min-overlap 0.5 \
+    --out wt.bulk.parquet --report wt.overlap.tsv
+deconv simulate --reference reference/ --kind profiles --n 20 --seed 0 --out simulated_profiles/
+deconv run --method nnls_markers --params '{}' --reference reference/ --bulk wt.bulk.parquet --out wt.nnls_markers
+deconv evaluate --benchmark simulated_profiles/ --reference reference/ \
+    --fractions simulated_profiles.*.fractions.tsv --out simulated_profiles.metrics.tsv
+deconv merge --fractions *.fractions.tsv --status *.status.json --planned planned.json --skipped skipped.json \
+    --out fractions.tsv --status-out methods_status.tsv
+deconv merge --metrics *.metrics.tsv --evaluate-status *.evaluate_status.json \
+    --out metrics.tsv --summary summary.tsv --status-out evaluate_status.tsv
+deconv plot --fractions fractions.tsv --out plots/
+deconv methods [--json]       # the methods and what they need (below)
+deconv --version
+```
+
+**Exit codes**, the same for every subcommand:
+
+| Code | Meaning |
+|---|---|
+| 0 | done |
+| 1 | an optional dependency is missing (anndata for `.h5ad` files, matplotlib for `plot`) |
+| 2 | bad input: a missing file or column, a wrong format, a ground-truth label the reference lacks, no shared genes, an unknown method or parameter. The message says what to fix. |
+| 3 | the method is not applicable to this input (it needs cells, metacells, more samples, more cell types…) |
+| 4 | the method failed while running |
+
+`run` never exits 3 or 4: it records them in its status file (`skipped` or `failed`) and exits 0, so that one
+method failing on one bulk does not stop the others. `evaluate` also exits 0 when the metrics of some methods fail,
+and lists them in its status file. Everything that involves randomness takes `--seed` (default 0); the same seed
+gives the same files. Every output that records parameters keeps them in `provenance`.
+
+**Files.** Tables written by people (samplesheet, ground truth, gene maps, groups) are CSV (`.csv`) or TSV (`.tsv`,
+`.txt`), optionally `.gz`, UTF-8 with a header row; every cell is read as a string, so IDs such as `0001` are kept.
+Result tables are TSV with a header and no index column; floats are written exactly (shortest round-trip form),
+`NaN` for missing and `true`/`false` for booleans. Bulks between steps are parquet with a `gene` column then one
+column per sample. A counts table has the gene (or probe) IDs in its first column, whatever its name, and one column
+of numbers per sample (missing values are refused).
+
+#### `validate`
+
+Checks the inputs before any heavy work: every counts table can be read (unique sample names, numbers only); each
+ground truth has the columns of its `benchmark_kind` and matches its bulk's samples; its labels exist (a `truth`
+cell type must be an atlas cell type, an `expected` group one of `--groups`; a typo stops with the closest
+spellings, and cell types with fewer than `--min-cells` cells only warn); each platform listed in
+`--platform-annotations` has an annotation with columns `probe` and `gene`; no `bulk_id` is `simulated_profiles`
+or `simulated_cells`; and the atlas has the counts layer, the obs columns and `obsm[latent_key]`. Only the atlas
+metadata is read, not its counts.
+
+| Option | |
+|---|---|
+| `--samplesheet` | columns `bulk_id`, `counts`, and optionally `platform`, `gene_id_type`, `benchmark_kind`, `truth` |
+| `--reference` | the `.h5ad` atlas |
+| `--keys` | JSON: `cell_type_key`, `sample_key`, `counts_layer` (`null` for `.X`), optionally `latent_key` |
+| `--groups` | optional table `cell_type`, `group` |
+| `--platform-annotations` | optional table `platform`, `annotation` (path of a `probe`, `gene` table) |
+| `--min-cells` | default 200; only for the warning above |
+| `--base-dir` | what relative paths are relative to (default: the samplesheet's directory; annotations: the directory of `--platform-annotations`) |
+| `--out` | the samplesheet with absolute paths, same columns |
+| `--manifest` | JSON: `files` (each input with `role`, `path`, `size`, `sha256`), `bulks` (per `bulk_id`: `n_genes`, `n_rows`, `n_samples`, `samples`, `platform`, `gene_map`) and `provenance` |
+
+#### `build-reference`
+
+Sums the counts of the atlas per (sample, cell type) and saves the reference with `Reference.save` to `--out`
+(which must not exist or be empty), plus `reference_summary.tsv` (next to `--out`, or `--summary`): one row per
+cell type with `cell_type`, `n_cells`, `n_samples`, `rna_fraction` (share of the atlas's UMIs) and `kept`
+(`true` if it has at least `--min-cells` cells). Options: `--atlas`, `--cell-type-key`, `--sample-key`, `--layer`
+(default `counts`; `X` for `.X`), `--min-cells` (200), `--cells-per-type` (cells kept per type for the methods that
+need cells, drawn with `--seed`; 0, the default, keeps none), `--exclude-genes` (table with a `gene` column: never
+markers), `--groups` (table `cell_type`, `group`), `--cpm-over` (`common` or `all`), `--seed`. The parameters go to
+`provenance` in `metadata.json`.
+
+#### `metacells`
+
+Builds metacells from the atlas cells of the reference's samples and kept cell types (k-means on
+`obsm[--latent-key]` within each cell type, `--cells-per-metacell` 100, `--seed`), and saves a copy of the reference
+with them to a **new** directory `--out`; the input reference is never written to. With `--maturity-key` (an obs
+column) each metacell gets the mean maturity of its cells. The atlas keys and layer default to those the reference
+was built with; the atlas must give the same cells per (sample, cell type) as the reference. The reference's
+`provenance` is kept, with these parameters added under `metacells`.
+
+#### `prepare-bulk`
+
+Maps the IDs of `--counts` to genes through `--gene-map` (table `probe`, `gene`; probes not in it are dropped, a probe
+listed with several genes counts for each), sums duplicated genes, keeps the values as they are and writes `--out`
+(parquet, every mapped gene). `--report` is a one-row TSV: `bulk_id` (`--bulk-id`, by default `--out` without
+`.bulk.parquet`), `n_genes_input`, `n_genes_mapped`, `n_genes_shared`, `fraction_of_reference` and `n_samples`.
+Below `--min-overlap` (default 0.5) of the reference's genes, it writes the report but not the bulk, and exits 2.
+
+#### `simulate`
+
+`--kind profiles` mixes the reference's profiles (`profile_mixtures`, with `--noise`); `--kind cells` makes
+pseudobulks of cells from `--held-out-samples` (comma-separated, default the last sample; `cell_mixtures`, with
+`--cells-per-mixture` 3000), which needs a reference with cells. Both take `--n` (20), `--concentration` (5) and
+`--seed`, and write a benchmark directory with `Benchmark.save` (`bulk.parquet`, `truth.tsv`, `benchmark.json` with
+the parameters in `provenance`). The `cells` benchmark includes `reference/`, the reference without the held-out
+samples: deconvolve it with that one. The name is `simulated_profiles` or `simulated_cells` (`--name` to change it).
+
+#### `run`
+
+Runs `--method` (a name from `deconv methods`) with `--params` (a JSON object, inline or the path of a file; default
+`{}`) on `--bulk` (a `.bulk.parquet`, or a benchmark directory) and `--reference`. `--seed` sets the seed of the
+methods that have one. It writes, with `--out` as prefix (`<bulk_id>.<method>`):
+
+| File | |
+|---|---|
+| `<out>.fractions.tsv` | `cell_type`, then one column per sample; each sample sums to 1 (RNA fractions) |
+| `<out>.info.json` | `bulk_id`, `method`, `class`, `params` (every parameter, as used), `n_genes`, `n_genes_shared`, `samples`, `deconv_version`, `run_time_s`, `weights_file`, `info` (the JSON-serialisable part of `info_`; small tables as nested objects) and `info_left_out` |
+| `<out>.weights.parquet` | metacell methods only: `metacell`, then one column per sample |
+| `<out>.status.json` | always: `bulk_id` (`--bulk-id`, by default `--out` without `.<method>`), `method`, `status` (`ok`, `skipped` or `failed`), `message` (one line), `exit_code` (0, 3 or 4) and, when failed, `traceback` |
+
+A method whose requirements (`methods.unmet`) are not met, or that raises `NotApplicable`, is `skipped`; one that
+raises anything else is `failed` (a missing `Rscript` too). Then only the status file is written, and `run` exits 0.
+An unknown method or parameter, or a bulk sharing no gene with the reference, is bad input (exit 2).
+
+#### `evaluate`
+
+Scores the fractions of every method on one benchmark: `--benchmark` is a directory from `simulate` (loaded with
+`load_reference=False`), or a user bulk (`.bulk.parquet`) with `--truth` and `--kind`. `--reference` is the
+reference the fractions were estimated with, which gives `groups` and the metacells' maturity. `--fractions` takes
+the `<bulk_id>.<method>.fractions.tsv` files and `--info` the `.info.json` and `.weights.parquet` files (the
+weights are needed for `order` with metacell maturity). Ground-truth labels the reference lacks stop it (exit 2).
+It writes `--out`, long: `benchmark`, `kind`, `method`, `sample` (a sample, pair or series), `metric`, `value`
+(booleans as 1 and 0; the text readout name of `order` is left out), and `--status-out` (default
+`<bulk_id>.evaluate_status.json`): `benchmark`, `kind`, `scored` (methods) and `failed` (a list of `method`,
+`message`).
+
+#### `merge`
+
+Fractions: `--fractions`, `--status`, `--planned` (JSON list of `{"bulk_id", "method"}` sent to `run`) and
+`--skipped` (JSON list of `{"bulk_id", "method", "reason"}` dropped before) → `--out` (`bulk_id`, `sample`, `method`,
+`cell_type`, `fraction`) and `--status-out` (`bulk_id`, `method`, `status`, `reason`; a planned pair without a status
+file is `failed`, "task killed before writing a status"). Metrics: `--metrics` and `--evaluate-status` → `--out`
+(the metrics, concatenated), `--summary` (the main metric of each benchmark, methods in rows, as
+`Results.summary()`) and `--status-out` (`benchmark`, `method`, `message`). Rows are sorted by bulk and method.
+
+#### `plot`
+
+One root cross-section per sample for each bulk and method of a merged `fractions.tsv`:
+`<out>/<bulk_id>/<method>.pdf` and `.png` (`--formats`). Needs matplotlib; the labels must be those of the
+*Arabidopsis* atlas (see "Plotting").
+
+#### `methods`
 
 ```bash
 deconv methods            # table of the methods and what they need
@@ -184,8 +334,8 @@ implies the reference has cells, `requires.metacells` implies it has metacells, 
 `min_reference_samples` samples and the bulk at least `min_bulk_samples` columns (for a saved reference,
 `has_cells`, `has_metacells` and `n_samples` in its `metadata.json`). `python_extras` are extras of this package
 (`pip install "deconv[extra]"`) and `external` are programs outside Python. The requirements are those of the
-default parameters. Exit codes, shared by the subcommands to come: 0 done, 2 bad input, 3 method not applicable to
-this input, 4 the method failed.
+default parameters. A method can also find, once running, that the input does not suit it (marker genes with a
+single cell type, DWLS with fewer than 2 genes): it raises `NotApplicable` and `run` records it as skipped.
 
 ### Evaluation (`deconv.evaluation`)
 
@@ -320,6 +470,8 @@ It is a schematic, not to scale.
 
 `synthetic.reference()` builds a made-up atlas with the 12 root cell types and `synthetic.mixtures(ref)` a bulk with
 known fractions. They are useful to try the package without data and are the basis of the notebooks.
+`synthetic.atlas()` gives the same cells as an AnnData (counts in `layers['counts']`, obs `cell_type`, `sample` and
+`maturity`, a latent space in `obsm['X_latent']`), to try the command line: `synthetic.atlas().write_h5ad(path)`.
 
 ## Examples
 
