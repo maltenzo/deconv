@@ -65,13 +65,16 @@ class Metacells:
         self.cpm = _float_table(self.cpm, 'C', copy=False)
 
     @classmethod
-    def build(cls, X, genes, cell_types, latent, cells_per_metacell=100, min_cells=MIN_CELLS, seed=0):
+    def build(cls, X, genes, cell_types, latent, cells_per_metacell=100, min_cells=MIN_CELLS, seed=0,
+              maturity=None):
         """Within each cell type (≥ min_cells), k-means on the latent space with ~cells_per_metacell cells per
-        metacell; profile = summed counts → CPM (thesis script 32)."""
+        metacell; profile = summed counts → CPM (thesis script 32). maturity: one value per cell (e.g. pseudotime);
+        if given, meta gets a 'maturity' column, the mean over the cells of each metacell."""
         from sklearn.cluster import KMeans
         X = csr_matrix(X)
         cell_types = np.asarray(cell_types).astype(str)
         latent = np.asarray(latent)
+        maturity = None if maturity is None else np.asarray(maturity, dtype=float)
         n = pd.Series(cell_types).value_counts()
         rows, prof, cents = [], [], []
         for t in n.index[n >= min_cells]:
@@ -80,7 +83,8 @@ class Metacells:
             lab = KMeans(n_clusters=k, n_init=3, random_state=seed).fit_predict(latent[pos])
             for j in range(k):
                 p = pos[lab == j]
-                rows.append({'cell_type': t, 'n_cells': len(p)})
+                rows.append({'cell_type': t, 'n_cells': len(p)}
+                            | ({} if maturity is None else {'maturity': float(maturity[p].mean())}))
                 cents.append(latent[p].mean(axis=0))
                 prof.append(np.asarray(X[p].sum(axis=0)).ravel())
         meta = pd.DataFrame(rows)

@@ -28,12 +28,14 @@ FORMAT_VERSION = 1
 class Requirements:
     """What a method needs to run. `cells`: per-cell counts in the reference (`ref.cells`); `metacells`:
     `ref.metacells`; `min_reference_samples`: samples in the reference (`len(ref.samples)`); `min_bulk_samples`:
-    columns of the bulk; `python_extras`: optional extras of the deconv package (`pip install deconv[extra]`);
-    `external`: programs outside Python."""
+    columns of the bulk; `min_cell_types`: cell types the reference keeps (`len(ref.cell_types)`; 2 for a method on
+    marker genes, which are chosen by comparing each cell type with the others); `python_extras`: optional extras of
+    the deconv package (`pip install deconv[extra]`); `external`: programs outside Python."""
     cells: bool = False
     metacells: bool = False
     min_reference_samples: int = 1
     min_bulk_samples: int = 1
+    min_cell_types: int = 1
     python_extras: tuple = ()
     external: tuple = ()
 
@@ -48,6 +50,10 @@ class Requirements:
         if len(ref.samples) < self.min_reference_samples:
             reasons.append(f"needs at least {self.min_reference_samples} reference samples "
                            f"(the reference has {len(ref.samples)})")
+        if len(ref.cell_types) < self.min_cell_types:
+            reasons.append(f"needs at least {self.min_cell_types} cell types in the reference, because its marker "
+                           f"genes compare each cell type with the others (the reference has "
+                           f"{len(ref.cell_types)})")
         if bulk is not None:
             n = as_frame(bulk).shape[1]
             if n < self.min_bulk_samples:
@@ -86,12 +92,13 @@ class MethodSpec:
         return self.cls(**params)
 
     def requirements(self, **params):
-        if self.requires_for is None:
-            return self.requires
         params = {**self.params, **params}
         if self.resolve is not None:
             params = self.resolve(params)
-        return replace(self.requires, **self.requires_for(params))
+        r = self.requires if self.requires_for is None else replace(self.requires, **self.requires_for(params))
+        if _uses_markers(self.cls(**params)):
+            r = replace(r, min_cell_types=max(r.min_cell_types, 2))
+        return r
 
     def default_params(self):
         """Every constructor parameter with the value the catalog's configuration uses (the class default unless
@@ -101,6 +108,11 @@ class MethodSpec:
         sig = inspect.signature(self.cls.__init__).parameters
         out = {p: getattr(m, p) if hasattr(m, p) else sig[p].default for p in self.parameters()}
         return {p: _registry_name(v) if isinstance(v, Method) else v for p, v in out.items()}
+
+
+def _uses_markers(m):
+    """Whether a method's gene selection is 'markers', which needs at least 2 cell types to compare."""
+    return isinstance(m.genes, str) and m.genes == 'markers'
 
 
 def _registry_name(m):
@@ -128,6 +140,7 @@ def _merge(*reqs):
     return Requirements(cells=any(r.cells for r in reqs), metacells=any(r.metacells for r in reqs),
                         min_reference_samples=max(r.min_reference_samples for r in reqs),
                         min_bulk_samples=max(r.min_bulk_samples for r in reqs),
+                        min_cell_types=max(r.min_cell_types for r in reqs),
                         python_extras=tuple(sorted({x for r in reqs for x in r.python_extras})),
                         external=tuple(dict.fromkeys(x for r in reqs for x in r.external)))
 
@@ -135,9 +148,7 @@ def _merge(*reqs):
 def _gene_factor_requires(params):
     # GeneFactor runs `base` on the corrected bulk, so the base method's requirements apply too. A base whose class
     # is not registered (a user's own Method) adds nothing the registry can know.
-    b = params.get('base')
-    if b is None:
-        return {}
+    b = GeneFactor(**params).base          # the class's default base (NNLS on markers) when none is given
     s = next((s for s in REGISTRY.values() if s.cls is type(b)), None)
     if s is None:
         return {}

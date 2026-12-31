@@ -9,7 +9,8 @@
   format is described in the README.
 - Method registry: `methods.by_name(name, **params)` builds a method of the catalog by name (an unknown name or
   parameter raises an error listing the valid ones); `methods.requirements(name)` says what it needs to run (cells,
-  metacells, minimum reference and bulk samples, extras, external programs) and `methods.unmet(name, ref, bulk)`
+  metacells, minimum reference and bulk samples, minimum cell types — 2 for a method on marker genes —, extras,
+  external programs) and `methods.unmet(name, ref, bulk)`
   whether a reference and a bulk meet it. `methods.names()`, `methods.spec(name)` and `methods.describe()` list them.
 - `GeneFactor`'s `base` can be given by registry name (`base='bisque'`, also in JSON params); its requirements
   include those of the `base` method.
@@ -25,6 +26,20 @@
   `Benchmark.ground_truth_table()` gives that table. Formats in the README, "Saving and loading a benchmark".
 - `Benchmark.check_against(ref)`: a `truth` cell type or `expected` group that the reference does not have raises
   an error with the closest spellings, instead of being dropped silently by the metrics.
+- The `deconv` command has the subcommands of a pipeline, one per step, each reading and writing files:
+  `validate`, `build-reference`, `metacells`, `prepare-bulk`, `simulate`, `run`, `evaluate`, `merge` and `plot`
+  (plus `--version`). Exit codes: 0 done, 1 missing optional dependency or unexpected error (a bug, with its
+  traceback), 2 bad input (including a file that cannot be read), 3 method not applicable, 4 method failed; `run`
+  records 3 and 4 in its status file and exits 0 (an estimate that is not finite, non-negative and summing to 1 per
+  sample is recorded as failed), and `evaluate` records the methods whose metrics failed and exits 0. `merge`
+  records the planned pairs, and the planned benchmarks, that left no status. Bulks with negative values, or with a
+  sample that is all zero over the genes shared with the reference, are bad input; values that look log-transformed
+  warn. File names carry the bulk and the method (`<bulk_id>.<method>.*`). Every random step takes `--seed`, and
+  every output that records parameters keeps them in `provenance`. Files and options in the README, "Command
+  line".
+- `synthetic.atlas()`: the cells of `synthetic.reference()` as an AnnData, with a latent space and a maturity per
+  cell, to try the command line.
+- `Metacells.build(..., maturity=values)` adds a `maturity` column to the metacells, the mean over their cells.
 
 ### Changed
 
@@ -41,6 +56,12 @@
   metacells when a copy was made.
 - `compare` checks each benchmark's ground truth against its reference first (`Benchmark.check_against`), so a
   label the reference lacks now raises instead of giving a wrong metric.
+- A gene selection by name that comes out empty (markers with a single cell type, or every marker excluded) now
+  raises `NotApplicable` saying why, instead of a `ValueError` "no genes left in common with the bulk" (`nnls_markers`,
+  `dwls`, `bisque`, `gene_factor`, `confusable_pairs`, the metacell methods). A bulk that shares no gene with the
+  reference, or an explicit `genes` list none of whose genes is shared, is still a `ValueError`.
+- `DWLS` with fewer than 2 genes raises `NotApplicable` instead of failing with "zero-size array to reduction
+  operation minimum".
 
 ## 0.1.0 — 2026-12-30
 
