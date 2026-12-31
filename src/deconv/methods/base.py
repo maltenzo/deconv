@@ -35,9 +35,11 @@ class Method:
     def estimate(self, ref, bulk):
         ref_r, B = self.prepare(ref, bulk)
         self.info_ = {}
+        if len(ref_r.genes) == 0:
+            raise ValueError(f"{self.name}: the bulk shares no genes with the reference")
         genes = self._select_genes(ref_r)
         if not genes:
-            raise ValueError(f"{self.name}: no genes left in common with the bulk")
+            raise self._no_genes(ref_r)
         self.info_['n_genes'] = len(genes)
         est = self._estimate(ref_r, B, genes)
         return est.reindex(ref_r.cell_types).fillna(0.0)
@@ -47,6 +49,21 @@ class Method:
     def _select_genes(self, ref):
         """The method's genes on the reference already restricted to the bulk. Subclasses may add criteria."""
         return ref.select_genes(self.genes)
+
+    def _no_genes(self, ref):
+        """The error for a gene selection that came out empty although the bulk shares genes with the reference.
+        A selection by name ('markers', 'expressed', 'variable') that finds nothing means the input does not suit
+        the method (NotApplicable); an explicit gene list none of whose genes is shared is a wrong parameter."""
+        n_shared, n_types = len(ref.genes), len(ref.cell_types)
+        if not isinstance(self.genes, str):
+            return ValueError(f"{self.name}: none of the {len(self.genes)} genes given in `genes` is among the "
+                              f"{n_shared} genes shared by the reference and the bulk")
+        if self.genes == 'markers' and n_types < 2:
+            return NotApplicable(f"{self.name}: marker genes are chosen by comparing each cell type with the "
+                                 f"others, and the reference has {n_types} cell type(s) with enough cells; use a "
+                                 "method on expressed genes (e.g. nnls_expressed) or a reference with more cell types")
+        return NotApplicable(f"{self.name}: the gene selection {self.genes!r} found no genes among the {n_shared} "
+                             f"genes shared by the reference and the bulk ({n_types} cell types)")
 
     @staticmethod
     def prepare(ref, bulk):

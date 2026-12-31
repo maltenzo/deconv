@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 from scipy.optimize import nnls
 
-from deconv import evaluation, methods, solvers
+from deconv import Cells, Reference, evaluation, methods, solvers
 
 TOL = 0.02
 
@@ -200,3 +200,58 @@ def test_compare_keeps_estimate_when_order_metrics_fail(ref):
     assert 'ValueError' in result.errors[key]
     assert 'Traceback' in result.errors[key]
     assert set(result.by_sample['benchmark']) == {truth.name}
+
+
+# --- empty gene selections: not applicable, not bad input ---------------------------------------------------------
+
+MARKER_METHODS = ['nnls_markers', 'dwls', 'bisque', 'gene_factor', 'confusable_pairs', 'metacells_l0',
+                  'metacells_l1']
+
+
+@pytest.mark.parametrize('name', MARKER_METHODS)
+def test_single_cell_type_is_not_applicable_for_marker_methods(name, ref, mixture):
+    small = _one_cell_type(ref)
+    assert len(small.cell_types) == 1
+    with pytest.raises(methods.NotApplicable, match="1 cell type"):
+        methods.by_name(name).estimate(small, mixture[0])
+
+
+def _one_cell_type(ref):
+    """Reference with only the cells of type A (new objects; the session fixture is not modified)."""
+    keep = ref.by_sample.index.get_level_values('cell_type') == 'A'
+    c = ref.cells
+    k = c.cell_type == 'A'
+    return Reference(ref.by_sample[keep], ref.n_cells[keep], min_cells=ref.min_cells, metacells=ref.metacells,
+                     cells=Cells(c.X[k], c.genes, c.cell_type[k], c.sample[k]))
+
+
+@pytest.mark.parametrize('name', ['nnls_expressed', 'music', 'demixsc_unadjusted'])
+def test_single_cell_type_runs_on_expressed_genes(name, ref, mixture):
+    est = methods.by_name(name).estimate(_one_cell_type(ref), mixture[0])
+    assert list(est.index) == ['A'] and np.allclose(est.to_numpy(), 1)
+
+
+def test_empty_markers_are_not_applicable(ref, mixture):
+    with pytest.raises(methods.NotApplicable, match="found no genes"):
+        methods.NNLS().estimate(ref.replace(exclude=frozenset(ref.genes)), mixture[0])
+
+
+def test_no_shared_genes_is_bad_input(ref, mixture):
+    bulk = mixture[0].set_axis([f"X{g}" for g in mixture[0].index])
+    with pytest.raises(ValueError, match="shares no genes") as e:
+        methods.NNLS().estimate(ref, bulk)
+    assert not isinstance(e.value, methods.NotApplicable)
+
+
+def test_explicit_gene_list_without_shared_genes_is_bad_input(ref, mixture):
+    with pytest.raises(ValueError, match="given in `genes`") as e:
+        methods.NNLS(genes=['nope']).estimate(ref, mixture[0])
+    assert not isinstance(e.value, methods.NotApplicable)
+
+
+def test_dwls_with_one_gene_is_not_applicable(ref, mixture):
+    g = ref.select_genes('markers')
+    with pytest.raises(methods.NotApplicable, match="at least 2 genes"):
+        methods.DWLS(genes=g[:1]).estimate(ref, mixture[0])
+    est = methods.DWLS(genes=g[:2]).estimate(ref, mixture[0])
+    assert np.allclose(est.sum(), 1)

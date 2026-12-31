@@ -41,6 +41,12 @@
   metacells when a copy was made.
 - `compare` checks each benchmark's ground truth against its reference first (`Benchmark.check_against`), so a
   label the reference lacks now raises instead of giving a wrong metric.
+- A gene selection by name that comes out empty (markers with a single cell type, or every marker excluded) now
+  raises `NotApplicable` saying why, instead of a `ValueError` "no genes left in common with the bulk" (`nnls_markers`,
+  `dwls`, `bisque`, `gene_factor`, `confusable_pairs`, the metacell methods). A bulk that shares no gene with the
+  reference, or an explicit `genes` list none of whose genes is shared, is still a `ValueError`.
+- `DWLS` with fewer than 2 genes raises `NotApplicable` instead of failing with "zero-size array to reduction
+  operation minimum".
 
 ## 0.1.0 — 2026-12-30
 

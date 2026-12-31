@@ -5,7 +5,7 @@ import numpy as np
 from scipy.optimize import nnls
 
 from deconv import solvers
-from deconv.methods.base import PerSample, rna_fraction_from_cells
+from deconv.methods.base import NotApplicable, PerSample, rna_fraction_from_cells
 
 
 class NNLS(PerSample):
@@ -27,6 +27,13 @@ class DWLS(PerSample):
     def __init__(self, genes=None, seed=0, n_sub=20, max_iter=200):
         super().__init__(genes)
         self.seed, self.n_sub, self.max_iter = seed, n_sub, max_iter
+
+    def _estimate(self, ref, B, genes):
+        # the cap on the weights is chosen on random halves of the genes, which needs at least 2 genes
+        if len(genes) < 2:
+            raise NotApplicable(f"{self.name}: needs at least 2 genes to choose its weight cap on gene subsets; "
+                                f"its gene selection left {len(genes)}")
+        return super()._estimate(ref, B, genes)
 
     def _iterate(self, S, b, x0, j):
         x = x0.copy()
