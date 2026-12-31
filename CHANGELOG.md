@@ -11,6 +11,8 @@
   parameter raises an error listing the valid ones); `methods.requirements(name)` says what it needs to run (cells,
   metacells, minimum reference and bulk samples, extras, external programs) and `methods.unmet(name, ref, bulk)`
   whether a reference and a bulk meet it. `methods.names()`, `methods.spec(name)` and `methods.describe()` list them.
+- `GeneFactor`'s `base` can be given by registry name (`base='bisque'`, also in JSON params); its requirements
+  include those of the `base` method.
 - `methods.NotApplicable`, a `ValueError` raised when a method cannot run on its input (Bisque or BayesPrism
   without cells, a metacell method without metacells, Bisque with fewer than 2 reference or bulk samples).
 - A `deconv` command (also `python -m deconv`) with one subcommand, `deconv methods [--json]`, which lists the

@@ -58,7 +58,8 @@ class Requirements:
 @dataclass(frozen=True)
 class MethodSpec:
     """A registered method: its class and the parameters that make it the catalog's configuration.
-    `requires_for(params) -> dict` overrides fields of `requires` when parameters change them."""
+    `requires_for(params) -> dict` overrides fields of `requires` when parameters change them; `resolve(params) ->
+    params` turns parameters given by name (as in JSON) into the objects the class takes."""
     name: str
     cls: type
     description: str
@@ -68,6 +69,7 @@ class MethodSpec:
     in_default_catalog: bool = True
     notes: str = ''
     requires_for: object = None
+    resolve: object = None
 
     def parameters(self):
         """Names of the parameters the class accepts."""
@@ -78,19 +80,69 @@ class MethodSpec:
         if bad:
             raise TypeError(f"method {self.name!r} ({self.cls.__name__}) has no parameter(s) {', '.join(bad)}; "
                             f"valid parameters: {', '.join(self.parameters())}")
-        return self.cls(**{**self.params, **params})
+        params = {**self.params, **params}
+        if self.resolve is not None:
+            params = self.resolve(params)
+        return self.cls(**params)
 
     def requirements(self, **params):
         if self.requires_for is None:
             return self.requires
-        return replace(self.requires, **self.requires_for({**self.params, **params}))
+        params = {**self.params, **params}
+        if self.resolve is not None:
+            params = self.resolve(params)
+        return replace(self.requires, **self.requires_for(params))
 
     def default_params(self):
         """Every constructor parameter with the value the catalog's configuration uses (the class default unless
-        the registry sets it). `genes` shows the effective gene selection."""
+        the registry sets it). `genes` shows the effective gene selection; a method parameter (`base`) is given by
+        its registry name, so the result can be passed back to `by_name`."""
         m = self.build()
         sig = inspect.signature(self.cls.__init__).parameters
-        return {p: getattr(m, p) if hasattr(m, p) else sig[p].default for p in self.parameters()}
+        out = {p: getattr(m, p) if hasattr(m, p) else sig[p].default for p in self.parameters()}
+        return {p: _registry_name(v) if isinstance(v, Method) else v for p, v in out.items()}
+
+
+def _registry_name(m):
+    """The registry name of a method instance with exactly a registered configuration, else its repr."""
+    for n, s in REGISTRY.items():
+        if s.cls is type(m) and repr(s.build()) == repr(m):
+            return n
+    return repr(m)
+
+
+def _resolve_base(params):
+    # `base` may be given as a registry name (as in a JSON params file) or as a Method instance
+    b = params.get('base')
+    if b is None or isinstance(b, Method):
+        return params
+    if isinstance(b, str):
+        if b not in REGISTRY:
+            raise TypeError(f"base must be a method name or a Method; unknown method {b!r}; valid names: "
+                            f"{', '.join(REGISTRY)}")
+        return {**params, 'base': by_name(b)}
+    raise TypeError(f"base must be a method name or a Method, not {type(b).__name__}")
+
+
+def _merge(*reqs):
+    return Requirements(cells=any(r.cells for r in reqs), metacells=any(r.metacells for r in reqs),
+                        min_reference_samples=max(r.min_reference_samples for r in reqs),
+                        min_bulk_samples=max(r.min_bulk_samples for r in reqs),
+                        python_extras=tuple(sorted({x for r in reqs for x in r.python_extras})),
+                        external=tuple(dict.fromkeys(x for r in reqs for x in r.external)))
+
+
+def _gene_factor_requires(params):
+    # GeneFactor runs `base` on the corrected bulk, so the base method's requirements apply too. A base whose class
+    # is not registered (a user's own Method) adds nothing the registry can know.
+    b = params.get('base')
+    if b is None:
+        return {}
+    s = next((s for s in REGISTRY.values() if s.cls is type(b)), None)
+    if s is None:
+        return {}
+    own = {p: getattr(b, p) for p in s.parameters() if hasattr(b, p)}
+    return asdict(_merge(Requirements(), s.requirements(**own)))
 
 
 def _bisque_requires(params):
@@ -116,7 +168,9 @@ _SPECS = [
     MethodSpec('gene_factor', GeneFactor, "Learns a multiplicative factor per gene on the bulk, then NNLS",
                notes="Runs on a single bulk sample, but the per-gene factor is learnt from the samples being "
                      "deconvolved, so it is better determined with several samples from the same platform. With "
-                     "another `base` method, that method's requirements apply too."),
+                     "another `base` method (a registry name, e.g. 'bisque'), that method's requirements apply "
+                     "too. learn_on (a bulk to learn the factor on) is a DataFrame: Python API only.",
+               resolve=_resolve_base, requires_for=_gene_factor_requires),
     MethodSpec('metacells_l0', MetacellGraph, "One weight per metacell, NNLS on metacells (lambda = 0)",
                params={'lam': 0}, requires=Requirements(metacells=True), returns_metacell_weights=True),
     MethodSpec('metacells_l1', MetacellGraph, "One weight per metacell, smoothed over the kNN graph of metacells",
@@ -175,7 +229,7 @@ def _jsonable(v):
     if isinstance(v, Path):
         return str(v)
     if isinstance(v, Method):
-        return repr(v)
+        return _registry_name(v)
     return repr(v)
 
 

@@ -106,10 +106,10 @@ whatever each method exposes: weights, factors, edges, iterations.
 |---|---|---|---|
 | `NNLS(genes='markers'\|'expressed')` | NNLS with each gene divided by its mean | — | 27, 29 |
 | `DWLS()` | least squares with weights 1/(S·x)², capped for stability | — | 29 |
-| `MuSiC()` | NNLS weighted by the between-sample variance of the reference | ≥ 2 samples in the ref | 29 |
-| `Bisque(transform=True)` | maps each bulk gene to the scale of the reference; sum-to-one NNLS | `cells`; ≥ 2 bulk samples | 31 |
+| `MuSiC()` | NNLS weighted by the between-sample variance of the reference | (advice) ≥ 2 reference samples | 29 |
+| `Bisque(transform=True)` | maps each bulk gene to the scale of the reference; sum-to-one NNLS | `cells`; ≥ 2 reference and ≥ 2 bulk samples (with `transform=True`) | 31 |
 | `DeMixSC(discrepant=...)` | down-weights genes that are discrepant between platforms | discrepant genes (`discrepant_genes(a, b)`) | 31 |
-| `GeneFactor(base=..., learn_on=...)` | learns one factor per gene and applies it before another method | ≥ 2 samples from the same platform | 37 |
+| `GeneFactor(base=..., learn_on=...)` | learns one factor per gene and applies it before another method | (advice) ≥ 2 samples from the same platform; plus whatever `base` needs | 37 |
 | `MetacellGraph(lam=1, genes='markers'\|'variable')` | one weight per metacell, smoothed with the kNN Laplacian. To read maturity, `genes='variable'` (see below) | `metacells` | 32, 34, 36 |
 | `ConfusablePairs(gamma=1)` | shrinks the split within pairs of cell types that NNLS confuses | — | 35 |
 | `NeighborSamples(mu=1, level='cell_types'\|'metacells')` | all samples together, neighbours alike (the idea behind CARD) | an order or graph between samples | 33 (test 4) |
@@ -117,6 +117,12 @@ whatever each method exposes: weights, factors, edges, iterations.
 
 `methods.catalog()` returns the methods with the thesis configuration. `methods.read_maturity(weights, maturity)`
 reads the maturity of each sample from the metacell weights.
+
+**To read maturity, use `MetacellGraph(genes='variable')`**: the 3000 genes that vary most within each cell type
+across its metacells (`genes.variable_within_types`). Cell-type markers barely change with maturity: on Brady the
+Spearman rises from 0.815 to 0.941 and the plateau of the young sections disappears; on the simulated control the
+error drops. It is not the default because it worsens the cell-type estimate on one benchmark (GSE7636: 0.16 → 0.59).
+Thesis experiments 20 to 22, branch `programas-genes`.
 
 #### Methods by name and their requirements
 
@@ -139,6 +145,10 @@ methods.unmet('bisque', ref, bulk)                  # [] if it can run, otherwis
 These are the hard requirements, the ones the methods check: a method whose requirements are met runs, and one
 whose requirements are not met raises `methods.NotApplicable` (a `ValueError`). The "Needs" column of the table
 above also lists advice: MuSiC and GeneFactor run on one sample, but work as intended with several.
+
+`gene_factor` takes its `base` method by registry name (`methods.by_name('gene_factor', base='bisque')`, or
+`"base": "bisque"` in a JSON params file) or as a `Method`, and adds the requirements of that method. Its `learn_on`
+(a bulk to learn the factor on) is a DataFrame, so it can only be set from Python.
 
 ### Command line
 
@@ -176,12 +186,6 @@ implies the reference has cells, `requires.metacells` implies it has metacells, 
 (`pip install "deconv[extra]"`) and `external` are programs outside Python. The requirements are those of the
 default parameters. Exit codes, shared by the subcommands to come: 0 done, 2 bad input, 3 method not applicable to
 this input, 4 the method failed.
-
-**To read maturity, use `MetacellGraph(genes='variable')`**: the 3000 genes that vary most within each cell type
-across its metacells (`genes.variable_within_types`). Cell-type markers barely change with maturity: on Brady the
-Spearman rises from 0.815 to 0.941 and the plateau of the young sections disappears; on the simulated control the
-error drops. It is not the default because it worsens the cell-type estimate on one benchmark (GSE7636: 0.16 → 0.59).
-Thesis experiments 20 to 22, branch `programas-genes`.
 
 ### Evaluation (`deconv.evaluation`)
 

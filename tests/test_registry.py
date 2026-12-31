@@ -50,13 +50,45 @@ def _violations(r):
 
 # --- registry and catalog ------------------------------------------------------------------------------------------
 
+def _catalog_0_1_0():
+    """catalog() as deconv 0.1.0 built it by hand, before it came from the registry."""
+    M = methods
+    return {
+        'nnls_markers': M.NNLS(),
+        'nnls_expressed': M.NNLS(genes='expressed'),
+        'dwls': M.DWLS(),
+        'music': M.MuSiC(),
+        'bisque': M.Bisque(),
+        'demixsc_unadjusted': M.DeMixSC(),
+        'gene_factor': M.GeneFactor(),
+        'metacells_l0': M.MetacellGraph(lam=0),
+        'metacells_l1': M.MetacellGraph(lam=1),
+        'confusable_pairs': M.ConfusablePairs(),
+        'bayesprism': M.BayesPrism(),
+    }
+
+
+def _config(m, loose=False):
+    """A method's configuration: its type and every attribute (the gene selection is a class default unless set),
+    without results. loose: compare tuples and sets as lists, as they come back from JSON."""
+    def norm(v):
+        if loose and isinstance(v, (tuple, list, set, frozenset)):
+            v = sorted(v) if isinstance(v, (set, frozenset)) else list(v)
+        return repr(v)
+    keys = (set(vars(m)) | {'genes'}) - {'info_'}
+    return type(m), {k: norm(getattr(m, k)) for k in sorted(keys)}
+
+
 def test_registry_matches_catalog():
     cat = methods.catalog(with_bayesprism=True)
     assert set(cat) == set(ALL)
     assert list(methods.catalog()) == methods.names(default_only=True)
     assert set(ALL) - set(methods.catalog()) == {'bayesprism'}
-    for n, m in cat.items():
-        assert repr(m) == repr(methods.by_name(n)), n
+    old = _catalog_0_1_0()
+    assert list(cat) == list(old)
+    for n in old:
+        assert _config(cat[n]) == _config(old[n]), n
+        assert _config(methods.by_name(n)) == _config(old[n]), n
 
 
 def test_by_name_overrides_and_returns_new_instances():
@@ -126,6 +158,52 @@ def test_bisque_without_transform_runs_on_one_sample(ref, mixture):
     assert np.allclose(est.sum(), 1)
 
 
+def test_gene_factor_base_by_name():
+    m = methods.by_name('gene_factor', base='dwls')
+    assert _config(m.base) == _config(methods.by_name('dwls'))
+    assert _config(methods.by_name('gene_factor', base='nnls_markers')) == _config(methods.by_name('gene_factor'))
+    with pytest.raises(TypeError, match="unknown method 'NNLS\\(\\)'"):
+        methods.by_name('gene_factor', base='NNLS()')
+    with pytest.raises(TypeError, match='not int'):
+        methods.by_name('gene_factor', base=3)
+    with pytest.raises(TypeError, match='unknown method'):
+        methods.requirements('gene_factor', base='nnls')
+
+
+@pytest.mark.parametrize('base,needs', [('bisque', 'cells'), (methods.Bisque(), 'cells'),
+                                        ('metacells_l1', 'metacells'), (methods.MetacellGraph(), 'metacells')])
+def test_gene_factor_takes_its_base_requirements(base, needs, ref, mixture):
+    r = methods.requirements('gene_factor', base=base)
+    assert getattr(r, needs)
+    bare = ref.replace(cells=None, metacells=None)
+    assert methods.unmet('gene_factor', bare, mixture[0], base=base)
+    with pytest.raises(NotApplicable):
+        methods.by_name('gene_factor', base=base).estimate(bare, mixture[0])
+    small, bulk = _minimal(ref, mixture[0], r)
+    assert methods.unmet('gene_factor', small, bulk, base=base) == []
+    est = methods.by_name('gene_factor', base=base).estimate(small, bulk)
+    assert np.allclose(est.sum(), 1)
+
+
+def test_gene_factor_base_instance_parameters_count():
+    assert methods.requirements('gene_factor', base=methods.Bisque(transform=False)).min_bulk_samples == 1
+    assert methods.requirements('gene_factor', base=methods.Bisque()).min_bulk_samples == 2
+
+
+@pytest.mark.parametrize('name', ALL)
+def test_json_default_params_round_trip(name, ref, mixture):
+    """The default_params of `deconv methods --json` can be passed back to by_name (as a params.json would be)
+    and give the catalog's configuration."""
+    params = json.loads(json.dumps(methods.describe()['methods'][name]['default_params']))
+    m = methods.by_name(name, **params)
+    assert _config(m, loose=True) == _config(methods.by_name(name), loose=True)
+    if methods.requirements(name).external:
+        return
+    small, bulk = _minimal(ref, mixture[0], methods.requirements(name))
+    a, b = m.estimate(small, bulk), methods.by_name(name).estimate(small, bulk)
+    assert a.equals(b)
+
+
 def test_not_applicable_is_a_value_error():
     assert issubclass(NotApplicable, ValueError)
 
@@ -147,7 +225,7 @@ def test_describe_is_json_and_complete():
     assert m['bisque']['requires']['cells'] and m['bisque']['requires']['min_bulk_samples'] == 2
     assert m['bayesprism']['requires']['external'] and not m['bayesprism']['in_default_catalog']
     assert m['demixsc_unadjusted']['default_params']['discrepant'] == []
-    assert m['gene_factor']['default_params']['base'] == 'NNLS()'
+    assert m['gene_factor']['default_params']['base'] == 'nnls_markers'
 
 
 def test_cli_methods_json(capsys):
