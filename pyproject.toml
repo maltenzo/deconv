@@ -9,12 +9,13 @@ requires-python = ">=3.13"
 dependencies = [
     "numpy>=2.0",
     "pandas>=2.2,<3",
+    "pyarrow>=17",
     "scipy>=1.13",
     "scikit-learn>=1.5",
 ]
 
 [project.optional-dependencies]
-atlas = ["anndata>=0.12", "pyarrow>=17"]
+atlas = ["anndata>=0.12"]
 plotting = ["matplotlib>=3.8"]
 
 [dependency-groups]

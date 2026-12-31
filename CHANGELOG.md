@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `Reference.save(path)` and `Reference.load(path)`: a reference as a directory of parquet tables, sparse cells and
+  `metadata.json`, with a format version checked on load. A loaded reference gives exactly the same estimates. The
+  format is described in the README.
+
+### Changed
+
+- `pyarrow` is now a core dependency (it was in the `atlas` extra), because saving and loading a reference needs it.
+- `Reference.by_sample` and `Metacells.cpm` are always stored as a single float64 block with a fixed memory layout,
+  so that results do not depend on how the table was built or read. For tables pandas holds as a single block (any
+  reference from `from_counts`/`from_anndata`, `with_samples`, `restrict`) results are bit-for-bit those of 0.1.0;
+  tables built column by column, or with mixed int and float columns, may differ by about 1e-16 to 1e-13.
+- `Metacells(meta, cpm)` converts `cpm` to that layout, copying it unless it already is a single float64 C-ordered
+  block. In 0.1.0 it always kept the caller's frame, so changes made to that frame afterwards no longer reach the
+  metacells when a copy was made.
+
 ## 0.1.0 — 2026-12-30
 
 First release. The package as used in the thesis, with its whole API translated to English.
