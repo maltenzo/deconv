@@ -78,9 +78,18 @@ ref = Reference.load('reference/')            # gives exactly the same estimates
 `has_cells`, `has_metacells` and `provenance` (the dict passed to `save`, e.g. the parameters used to build the
 reference; `{}` by default). The pipeline can read it without loading the reference.
 
-Gene names, `exclude` and `groups` must be strings; genes cannot be called `sample`, `cell_type` or `n_cells`, nor
-metacells' genes and columns `metacell`. `save` checks this before writing anything. Names that look like numbers
-(`0001`, `1e5`, `NA`) are kept as they are. Not saved: the index names of `metacells.meta`/`cpm`, the name of the
+Gene names, sample and cell-type labels, `exclude`, `groups` and the column names of `metacells.meta` must be
+strings; genes cannot be called `sample`, `cell_type` or `n_cells`, nor metacells' genes and columns `metacell`.
+`save` checks this, and builds every table in memory, before it touches the directory: a refused save leaves a
+previously saved reference as it was. Names that look like numbers (`0001`, `1e5`, `NA`) are kept as they are.
+
+**Overwriting.** `overwrite=True` removes only what `save` writes (the files above, and inside `cells/` and
+`metacells/` only their own files); anything else at the top of the directory is left alone. It refuses, before
+deleting anything, a directory that has no `metadata.json` and holds other entries, or whose `cells/` or
+`metacells/` holds something `save` did not write. Symlinks are never followed: a symlinked entry is removed as a
+link, and a `path` that is itself a symlink (as Nextflow stages inputs) is refused, so a task never rewrites another
+task's output; save to a new directory instead. A directory left by a save that failed halfway (reference files but
+no `metadata.json`) can be overwritten. Not saved: the index names of `metacells.meta`/`cpm`, the name of the
 `n_cells` series and the caches (`_incidence`, memoised profiles).
 
 **Format version.** `format_version` is 1. It goes up whenever a change would make older versions of `deconv`

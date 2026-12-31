@@ -47,8 +47,15 @@ def _check_unique(index, what):
         raise ValueError(f"cannot save: duplicated {what} {list(index[index.duplicated()][:3])}")
 
 
-def _write_parquet(df, path):
-    df.to_parquet(path, index=False)
+def _table(df):
+    """pyarrow table of a small DataFrame, built in memory so that a type error comes before anything is written."""
+    import pyarrow as pa
+    return pa.Table.from_pandas(df, preserve_index=False)
+
+
+def _write_table(table, path):
+    import pyarrow.parquet as pq
+    pq.write_table(table, path)
 
 
 def _read_parquet(path):
@@ -58,17 +65,16 @@ def _read_parquet(path):
 # Wide tables (rows × ~27,000 genes) go through pyarrow column by column: pandas is slow with that many columns
 # (popping one column from such a frame took 4 s, the whole parquet read 0.5 s).
 
-def _write_wide(path, keys, table):
-    """keys: {column: values} written first; then one float64 column per gene of `table`."""
+def _wide_table(keys, table):
+    """pyarrow table: keys ({column: values}) first, then one float64 column per gene of `table`."""
     import pyarrow as pa
-    import pyarrow.parquet as pq
     values = table.to_numpy(dtype=float)
     cols = [pa.array(np.asarray(v)) for v in keys.values()] + [pa.array(values[:, j]) for j in range(values.shape[1])]
-    pq.write_table(pa.Table.from_arrays(cols, names=list(keys) + list(table.columns)), path)
+    return pa.Table.from_arrays(cols, names=list(keys) + list(table.columns))
 
 
 def _read_wide(path, keys):
-    """(key columns as a DataFrame, genes, float64 values rows × genes) of a table written by _write_wide."""
+    """(key columns as a DataFrame, genes, float64 values rows × genes) of a table written from _wide_table."""
     import pyarrow.parquet as pq
     t = pq.read_table(path)
     names = t.column_names
@@ -80,44 +86,79 @@ def _read_wide(path, keys):
     return t.select(list(keys)).to_pandas(), pd.Index(names[len(keys):], dtype=object), values
 
 
+# files save() writes inside each subdirectory: the only ones overwrite=True removes there
+_SUBFILES = {CELLS: {CELLS_X, CELLS_OBS, CELLS_GENES}, METACELLS: {MC_META, MC_CPM}}
+
+
 def _prepare_dir(path, overwrite):
-    """Create `path`, or empty it of a previous reference when overwrite=True. A non-empty directory that is not a
-    reference is never touched: overwrite only removes the entries save() itself writes."""
+    """Create `path`, or empty it of a previous reference when overwrite=True.
+
+    Only what save() itself writes is removed, and nothing is removed unless all of it can be: a directory holding
+    anything else (a stray file inside cells/, a subdirectory) is refused untouched. Symlinks are never followed:
+    an entry that is a symlink is removed as a link, and a `path` that is itself a symlink (a Nextflow-staged input,
+    whose target is another task's output) is refused. A directory holding only reference entries but no
+    metadata.json (a save that failed halfway) can be overwritten, so that state is recoverable."""
+    if path.is_symlink() and overwrite:
+        raise FileExistsError(f"{path} is a symlink; overwrite=True would change the directory it points to. "
+                              "Save to a new directory instead")
     if path.exists() and not path.is_dir():
         raise NotADirectoryError(f"{path} exists and is not a directory")
-    if path.is_dir() and any(path.iterdir()):
-        if not overwrite:
-            raise FileExistsError(f"{path} is not empty; pass overwrite=True to replace a saved reference")
-        if not (path / METADATA).is_file():
-            raise FileExistsError(f"{path} is not empty and has no {METADATA}: it does not look like a saved "
-                                  "reference, so it is not overwritten")
-        (path / METADATA).unlink()   # first: an interrupted overwrite leaves a directory that fails to load
-        for name in _ENTRIES[1:]:
-            p = path / name
-            if p.is_dir():
-                for f in p.iterdir():
-                    f.unlink()
-                p.rmdir()
-            elif p.exists():
-                p.unlink()
-    path.mkdir(parents=True, exist_ok=True)
+    if not (path.is_dir() and any(path.iterdir())):
+        path.mkdir(parents=True, exist_ok=True)
+        return
+    if not overwrite:
+        raise FileExistsError(f"{path} is not empty; pass overwrite=True to replace a saved reference")
+    names = {e.name for e in path.iterdir()}
+    if METADATA not in names and not names <= set(_ENTRIES):
+        raise FileExistsError(f"{path} is not empty and has no {METADATA}: it does not look like a saved "
+                              "reference, so it is not overwritten")
+    # check everything first, then delete
+    remove = []
+    for name in _ENTRIES:
+        p = path / name
+        if p.is_symlink() or p.is_file():
+            remove.append(p)
+        elif p.is_dir():
+            if name not in _SUBFILES:
+                raise FileExistsError(f"{p} is a directory, which save() never writes; {path} is not overwritten")
+            for f in p.iterdir():
+                if f.name not in _SUBFILES[name] or not (f.is_symlink() or f.is_file()):
+                    raise FileExistsError(f"{f} was not written by save(); {path} is not overwritten")
+                remove.append(f)
+            remove.append(p)
+        elif p.exists():
+            raise FileExistsError(f"{p} is not a regular file; {path} is not overwritten")
+    # metadata.json first: an interrupted overwrite leaves a directory that fails to load
+    remove.sort(key=lambda p: p.name != METADATA)
+    for p in remove:
+        if p.is_dir() and not p.is_symlink():
+            p.rmdir()        # its files come before it in `remove`
+        else:
+            p.unlink()
 
 
 def save(ref, path, overwrite=False, provenance=None):
     from deconv import __version__
     path = Path(path)
     genes = ref.by_sample.columns
+    idx = ref.by_sample.index
     _strings(genes, 'gene names')
     _check_unique(genes, 'genes')
     _no_clash(genes, ['sample', 'cell_type', 'n_cells'], 'genes')
+    _strings(idx.get_level_values('sample').unique(), 'sample labels')
+    _strings(idx.get_level_values('cell_type').unique(), 'cell-type labels')
     _strings(ref.exclude, '`exclude` genes')
-    if ref.groups is not None:
-        _strings(list(ref.groups) + list(ref.groups.values()), '`groups` keys and values')
+    groups = None if ref.groups is None else dict(ref.groups)
+    if groups is not None:
+        _strings(list(groups) + list(groups.values()), '`groups` keys and values')
     if ref.cells is not None:
         _strings(ref.cells.genes, 'gene names of the cells')
+        _strings(pd.unique(np.asarray(ref.cells.sample, dtype=object)), 'sample labels of the cells')
+        _strings(pd.unique(np.asarray(ref.cells.cell_type, dtype=object)), 'cell-type labels of the cells')
     mc = ref.metacells
     if mc is not None:
         _strings(mc.cpm.columns, 'gene names of the metacells')
+        _strings(mc.meta.columns, 'metacells.meta column names')
         _check_unique(mc.meta.index, 'metacells')
         _no_clash(mc.meta.columns, ['metacell'], 'metacells.meta columns')
         _no_clash(mc.cpm.columns, ['metacell'], 'genes of the metacells')
@@ -129,7 +170,7 @@ def save(ref, path, overwrite=False, provenance=None):
         'min_cells': ref.min_cells.item() if isinstance(ref.min_cells, np.generic) else ref.min_cells,
         'cpm_over': ref.cpm_over,
         'exclude': sorted(ref.exclude),
-        'groups': None if ref.groups is None else dict(ref.groups),
+        'groups': groups,
         'samples': [str(s) for s in ref.samples],
         'n_samples': len(ref.samples),
         'cell_types': [str(t) for t in ref.cell_types],
@@ -137,24 +178,30 @@ def save(ref, path, overwrite=False, provenance=None):
         'has_metacells': mc is not None,
         'provenance': {} if provenance is None else dict(provenance),
     }
-    text = json.dumps(meta, indent=2, ensure_ascii=False) + '\n'   # fails here, before anything is written
+    text = json.dumps(meta, indent=2, ensure_ascii=False) + '\n'
 
-    _prepare_dir(path, overwrite)
-    idx = ref.by_sample.index
-    _write_wide(path / BY_SAMPLE, {'sample': idx.get_level_values('sample'),
-                                   'cell_type': idx.get_level_values('cell_type'),
-                                   'n_cells': ref.n_cells.to_numpy(dtype=float)}, ref.by_sample)
-    _write_parquet(ref._umis.rename('umis').rename_axis('cell_type').reset_index(), path / UMIS)
+    # Everything that can fail on the data is built in memory before the directory is touched, so a refused save
+    # leaves a previous reference in place. Only the cells matrix is written straight to disk (save_npz).
+    tables = {BY_SAMPLE: _wide_table({'sample': idx.get_level_values('sample'),
+                                      'cell_type': idx.get_level_values('cell_type'),
+                                      'n_cells': ref.n_cells.to_numpy(dtype=float)}, ref.by_sample),
+              UMIS: _table(ref._umis.rename('umis').rename_axis('cell_type').reset_index())}
     if ref.cells is not None:
         c = ref.cells
+        tables[f'{CELLS}/{CELLS_OBS}'] = _table(pd.DataFrame({'cell_type': c.cell_type, 'sample': c.sample}))
+        tables[f'{CELLS}/{CELLS_GENES}'] = _table(pd.DataFrame({'gene': np.asarray(c.genes, dtype=object)}))
+    if mc is not None:
+        tables[f'{METACELLS}/{MC_META}'] = _table(mc.meta.rename_axis('metacell').reset_index())
+        tables[f'{METACELLS}/{MC_CPM}'] = _wide_table({'metacell': mc.cpm.index}, mc.cpm)
+
+    _prepare_dir(path, overwrite)
+    if ref.cells is not None:
         (path / CELLS).mkdir()
-        sparse.save_npz(path / CELLS / CELLS_X, c.X)
-        _write_parquet(pd.DataFrame({'cell_type': c.cell_type, 'sample': c.sample}), path / CELLS / CELLS_OBS)
-        _write_parquet(pd.DataFrame({'gene': np.asarray(c.genes, dtype=object)}), path / CELLS / CELLS_GENES)
+        sparse.save_npz(path / CELLS / CELLS_X, ref.cells.X)
     if mc is not None:
         (path / METACELLS).mkdir()
-        _write_parquet(mc.meta.rename_axis('metacell').reset_index(), path / METACELLS / MC_META)
-        _write_wide(path / METACELLS / MC_CPM, {'metacell': mc.cpm.index}, mc.cpm)
+    for name, table in tables.items():
+        _write_table(table, path / name)
     (path / METADATA).write_text(text, encoding='utf-8')
 
 
@@ -176,6 +223,9 @@ def read_metadata(path):
     missing = [k for k in _REQUIRED if k not in meta]
     if missing:
         raise ValueError(f"{f}: missing field(s) {', '.join(missing)}")
+    for k in ('has_cells', 'has_metacells'):
+        if not isinstance(meta[k], bool):
+            raise ValueError(f"{f}: '{k}' must be true or false, got {meta[k]!r}")
     return meta
 
 

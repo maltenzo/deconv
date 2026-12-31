@@ -19,8 +19,9 @@ MIN_CELLS = 200
 def _float_table(df, order):
     """Copy of `df` as a single float64 block with a fixed memory layout. Sums and products can differ in the last
     bit with the layout, so fixing it makes results independent of how the table was built (e.g. read from parquet,
-    which gives one block per column). `order` is the layout the methods already worked on (checked bit for bit
-    against 0.1.0), so results are unchanged."""
+    which gives one block per column). `order` is the layout the methods already worked on, so results for tables
+    pandas holds as a single block are bit for bit those of 0.1.0; tables built column by column, or mixing int and
+    float columns, may differ from 0.1.0 by about 1e-16 to 1e-13."""
     values = np.array(df.to_numpy(dtype=float), order=order, copy=True)
     return pd.DataFrame(values, index=df.index, columns=df.columns, copy=False)
 

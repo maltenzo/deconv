@@ -12,8 +12,9 @@
 
 - `pyarrow` is now a core dependency (it was in the `atlas` extra), because saving and loading a reference needs it.
 - `Reference.by_sample` and `Metacells.cpm` are always stored as a single float64 block with a fixed memory layout,
-  so that results do not depend on how the table was built or read. Results are bit-for-bit those of 0.1.0 (checked
-  on the test and synthetic references).
+  so that results do not depend on how the table was built or read. For tables pandas holds as a single block (any
+  reference from `from_counts`/`from_anndata`, `with_samples`, `restrict`) results are bit-for-bit those of 0.1.0;
+  tables built column by column, or with mixed int and float columns, may differ by about 1e-16 to 1e-13.
 
 ## 0.1.0 — 2026-12-30
 

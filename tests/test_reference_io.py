@@ -9,6 +9,7 @@ import json
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pytest
 from sklearn.decomposition import TruncatedSVD
 
@@ -202,3 +203,94 @@ def test_save_refuses_reserved_or_non_string_names(full, tmp_path):
     with pytest.raises(TypeError, match='groups'):
         full.replace(groups={'Cortex': 1}).save(tmp_path / 'c')
     assert not any((tmp_path / n).exists() for n in 'abc')   # nothing written when the check fails
+
+
+def _saved(full, d):
+    """A saved reference with cells and metacells, and the bytes of its files, to check that nothing changed."""
+    full.save(d)
+    return {p.relative_to(d): p.read_bytes() for p in d.rglob('*') if p.is_file()}
+
+
+def _unchanged(d, before):
+    return {p.relative_to(d): p.read_bytes() for p in d.rglob('*') if p.is_file()} == before
+
+
+def test_refused_save_leaves_previous_reference_intact(full, tmp_path):
+    d = tmp_path / 'ref'
+    before = _saved(full, d)
+    samples = full.by_sample.index.get_level_values('sample')
+    ints = full.by_sample.set_axis(
+        pd.MultiIndex.from_arrays([pd.Index(samples).map({s: i for i, s in enumerate(samples.unique())}),
+                                   full.by_sample.index.get_level_values('cell_type')], names=['sample', 'cell_type']))
+    with pytest.raises(TypeError, match='sample labels'):
+        Reference(ints, full.n_cells.to_numpy(), min_cells=50).save(d, overwrite=True)
+    meta0 = full.metacells.meta.rename(columns={'z0': 0})
+    with pytest.raises(TypeError, match='metacells.meta column names'):
+        full.replace(metacells=Metacells(meta0, full.metacells.cpm)).save(d, overwrite=True)
+    # a column of mixed types passes the label checks and fails in pyarrow: still before the directory is touched
+    mixed = full.metacells.meta.assign(note=['a'] * (len(full.metacells.meta) - 1) + [1])
+    with pytest.raises((pa.ArrowInvalid, pa.ArrowTypeError)):
+        full.replace(metacells=Metacells(mixed, full.metacells.cpm)).save(d, overwrite=True)
+    assert _unchanged(d, before)
+    _assert_same_reference(full, Reference.load(d))
+
+
+def test_overwrite_recovers_a_half_written_directory(full, tmp_path):
+    d = tmp_path / 'ref'
+    full.save(d)
+    (d / 'metadata.json').unlink()                      # what a save that failed halfway leaves
+    with pytest.raises(FileExistsError, match='overwrite'):
+        full.save(d)
+    full.save(d, overwrite=True)
+    _assert_same_reference(full, Reference.load(d))
+
+
+def test_overwrite_refuses_unknown_files_inside_subdirectories(full, tmp_path):
+    d = tmp_path / 'ref'
+    before = _saved(full, d)
+    (d / 'cells' / 'notes.txt').write_text('keep me')
+    with pytest.raises(FileExistsError, match='notes.txt'):
+        full.save(d, overwrite=True)
+    (d / 'cells' / 'notes.txt').unlink()
+    (d / 'metacells' / 'sub').mkdir()
+    with pytest.raises(FileExistsError, match='sub'):
+        full.save(d, overwrite=True)
+    (d / 'metacells' / 'sub').rmdir()
+    assert _unchanged(d, before)                        # nothing was deleted by the refused overwrites
+
+
+def test_overwrite_never_follows_symlinks(full, tmp_path):
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'X.npz').write_text('not part of the reference')
+    d = tmp_path / 'ref'
+    full.replace(cells=None).save(d)
+    (d / 'cells').symlink_to(outside, target_is_directory=True)
+    full.save(d, overwrite=True)                       # the link is removed as a link, its target is untouched
+    assert (outside / 'X.npz').read_text() == 'not part of the reference'
+    assert (d / 'cells').is_dir() and not (d / 'cells').is_symlink()
+    _assert_same_reference(full, Reference.load(d))
+    # a staged input: the whole directory is a symlink to another task's output
+    staged = tmp_path / 'staged'
+    staged.symlink_to(d, target_is_directory=True)
+    before = {p.relative_to(d): p.read_bytes() for p in d.rglob('*') if p.is_file()}
+    with pytest.raises(FileExistsError, match='symlink'):
+        full.replace(cells=None).save(staged, overwrite=True)
+    assert _unchanged(d, before)
+
+
+def test_groups_as_series_are_saved(full, tmp_path):
+    groups = pd.Series(full.groups)
+    full.replace(groups=groups).save(tmp_path / 'ref')
+    assert Reference.load(tmp_path / 'ref').groups == dict(full.groups)
+
+
+def test_has_cells_must_be_boolean(full, tmp_path):
+    d = tmp_path / 'ref'
+    full.replace(cells=None, metacells=None).save(d)
+    f = d / 'metadata.json'
+    meta = json.loads(f.read_text())
+    for k in ('has_cells', 'has_metacells'):
+        f.write_text(json.dumps(meta | {k: 'false'}))
+        with pytest.raises(ValueError, match=k):
+            Reference.load(d)
