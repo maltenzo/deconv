@@ -54,7 +54,8 @@ class Benchmark:
     @classmethod
     def load(cls, path, load_reference=True):
         """Benchmark saved with `save`. Refuses a directory with missing files or written in a newer format.
-        load_reference=False leaves `reference` as None (the saved one can be large and is not always needed)."""
+        load_reference=False leaves `reference` as None (the saved one can be large and is not always needed);
+        saving that benchmark again then writes it without `reference/`."""
         from deconv.evaluation import _benchmark_io
         return _benchmark_io.load(path, load_reference=load_reference)
 
@@ -65,6 +66,17 @@ class Benchmark:
         `read_ground_truth`). Checks that the ground truth matches the bulk's samples."""
         from deconv.evaluation import _benchmark_io
         return _benchmark_io.from_files(name, bulk, ground_truth, kind, reference=reference, notes=notes)
+
+    def check_against(self, ref=None):
+        """Check that the ground truth names only cell types (truth) or groups (expected) the reference has, using
+        the benchmark's own reference when it has one, else `ref`. A typo would otherwise be dropped silently by the
+        metrics; it raises ValueError with the closest spellings. A label the reference drops for having fewer
+        than `min_cells` cells only warns. `compare` runs this before any method."""
+        from deconv.evaluation import _benchmark_io
+        r = self.reference if self.reference is not None else ref
+        if r is None:
+            raise ValueError(f"benchmark {self.name} has no reference and no `ref` was given")
+        _benchmark_io.check_against_reference(self.kind, getattr(self, self.kind), r)
 
     def ground_truth_table(self):
         """The ground truth as the long table `save` writes (columns depend on the kind; see the README)."""

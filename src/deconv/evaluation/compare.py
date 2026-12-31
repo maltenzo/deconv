@@ -49,12 +49,14 @@ def evaluate(est, info, benchmark, ref, error_types=()):
 def compare(methods, benchmarks, ref=None, error_types=(), verbose=True):
     """methods: {name: Method}; benchmarks: list of Benchmark; ref: default Reference (a benchmark may bring its own).
     An estimate or metrics step that fails on a benchmark (e.g. Bisque without cells) goes to `errors` and does not stop the comparison.
+    A ground truth naming cell types or groups the reference does not have raises first (`Benchmark.check_against`).
     error_types: cell types whose signed error (estimate − truth) is reported in 'truth' benchmarks."""
     rows, ests, infos, errors = [], {}, {}, {}
     for bench in benchmarks:
         r = bench.reference if bench.reference is not None else ref
         if r is None:
             raise ValueError(f"benchmark {bench.name} has no reference and no `ref` was given")
+        bench.check_against(r)      # a ground-truth label the reference lacks is bad input, not a method failure
         for name, method in methods.items():
             t0 = time.time()
             try:

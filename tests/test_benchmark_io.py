@@ -397,3 +397,90 @@ def test_overwrite_never_follows_symlinks(cells, profiles, tmp_path):
         profiles.save(staged, overwrite=True)
     assert _files(d) == before
     assert isinstance(Reference.load(d / 'reference'), Reference)
+
+
+# --- review fixes: labels checked against the reference, zero samples, hand-editing slips ---------------------------
+
+@pytest.fixture
+def small_ref():
+    """cortex and stele kept, rare dropped (fewer than min_cells cells); rare has no group."""
+    idx = pd.MultiIndex.from_tuples([('s1', 'cortex'), ('s1', 'stele'), ('s1', 'rare')], names=['sample', 'cell_type'])
+    by_sample = pd.DataFrame(np.ones((3, 2)), index=idx, columns=['g1', 'g2'])
+    return Reference(by_sample, [50, 50, 5], min_cells=10, groups={'cortex': 'ground', 'stele': 'vascular'})
+
+
+def _truth_bench(real_bulk, types):
+    truth = pd.DataFrame(0.0, index=types, columns=real_bulk.columns)
+    truth.iloc[0] = 1.0
+    return Benchmark('t', real_bulk, 'truth', truth=truth)
+
+
+def test_check_against_refuses_labels_the_reference_lacks(real_bulk, small_ref):
+    with pytest.raises(ValueError, match="'Cortex' \\(did you mean 'cortex'\\?\\)"):
+        _truth_bench(real_bulk, ['Cortex', 'stele']).check_against(small_ref)
+    with pytest.raises(ValueError, match="'stel' \\(did you mean 'stele'\\?\\)"):
+        _truth_bench(real_bulk, ['stel', 'cortex']).check_against(small_ref)
+    _truth_bench(real_bulk, ['cortex', 'typo']).check_against(small_ref)   # a type with fraction 0 is harmless
+    exp = {s: ['vascular'] for s in real_bulk.columns}
+    Benchmark('e', real_bulk, 'expected', expected=exp).check_against(small_ref)
+    exp['wt_1'] = ['Ground']
+    with pytest.raises(ValueError, match="group\\(s\\) that the reference does not have: 'Ground' \\(did you mean "
+                                         "'ground'\\?\\)"):
+        Benchmark('e', real_bulk, 'expected', expected=exp).check_against(small_ref)
+    Benchmark('p', real_bulk, 'pairs', pairs={'p': (['wt_1'], ['wt_2'])}).check_against(small_ref)
+
+
+def test_check_against_only_warns_for_labels_dropped_by_min_cells(real_bulk, small_ref):
+    with pytest.warns(UserWarning, match="drops .*min_cells=10"):
+        _truth_bench(real_bulk, ['rare', 'cortex']).check_against(small_ref)
+    exp = {s: ['rare'] for s in real_bulk.columns}          # a type without a group is its own label
+    with pytest.warns(UserWarning, match="\\['rare'\\]"):
+        Benchmark('e', real_bulk, 'expected', expected=exp).check_against(small_ref)
+    with pytest.raises(ValueError, match='no reference'):
+        _truth_bench(real_bulk, ['cortex']).check_against()
+
+
+def test_compare_refuses_a_ground_truth_the_reference_lacks(profiles, ref):
+    truth = profiles.truth.rename(index={profiles.truth.index[0]: profiles.truth.index[0].lower() + '_x'})
+    bad = Benchmark('typo', profiles.bulk, 'truth', truth=truth)
+    with pytest.raises(ValueError, match='does not have'):
+        evaluation.compare({'nnls': methods.NNLS()}, [bad], ref=ref, verbose=False)
+
+
+def test_refuses_truth_samples_that_are_all_zero(real_bulk, tmp_path):
+    (tmp_path / 'gt.tsv').write_text('sample\tcell_type\tfraction\nwt_1\tA\t1\nwt_2\tA\t0\n')
+    with pytest.raises(ValueError, match="\\['wt_2'\\] have every fraction 0"):
+        read_ground_truth(tmp_path / 'gt.tsv', 'truth')
+    truth = pd.DataFrame({'wt_1': [1.0], 'wt_2': [0.0], '003': [1.0]}, index=['A'])
+    with pytest.raises(ValueError, match='every fraction 0'):
+        Benchmark('t', real_bulk, 'truth', truth=truth).save(tmp_path / 'b')
+    assert not (tmp_path / 'b').exists()
+
+
+def test_hand_editing_slips(real_bulk, tmp_path):
+    f = tmp_path / 'gt.tsv'
+    # spaces around headers are ignored, blank spreadsheet rows skipped
+    f.write_text('sample \t cell_type\tfraction\n\t\t\nwt_1\tA\t1\n')
+    assert read_ground_truth(f, 'truth').columns.tolist() == ['wt_1']
+    # label spaces are kept, and the error quotes them
+    f.write_text('sample\tcell_type\tfraction\nwt_1 \tA\t1\nwt_2\tA\t1\n003\tA\t1\n')
+    with pytest.raises(ValueError, match="\\['wt_1'\\]; it names sample\\(s\\) that are not in the bulk: \\['wt_1 '\\]"):
+        Benchmark.from_files('x', real_bulk, f, 'truth')
+    # 1_0 is not read as 10
+    f.write_text('sample\tcell_type\tfraction\nwt_1\tA\t1_0\n')
+    with pytest.raises(ValueError, match="must be a number .*'1_0'"):
+        read_ground_truth(f, 'truth')
+    # a comma-separated .txt (read as tab) or a ';' .csv: the message says which separator was expected
+    (tmp_path / 'gt.txt').write_text('sample,cell_type,fraction\nwt_1,A,1\n')
+    with pytest.raises(ValueError, match="read as tab-separated.*looks ','-separated"):
+        read_ground_truth(tmp_path / 'gt.txt', 'truth')
+    (tmp_path / 'gt.csv').write_text('sample;cell_type;fraction\nwt_1;A;1\n')
+    with pytest.raises(ValueError, match="read as comma-separated.*looks ';'-separated"):
+        read_ground_truth(tmp_path / 'gt.csv', 'truth')
+
+
+def test_non_utf8_file_gives_a_clear_error(tmp_path):
+    f = tmp_path / 'gt.tsv'
+    f.write_bytes('sample\tgroup\nwt_1\tmeristemático\n'.encode('latin-1'))
+    with pytest.raises(ValueError, match="gt.tsv: not UTF-8 text"):
+        read_ground_truth(f, 'expected')

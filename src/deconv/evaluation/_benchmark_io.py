@@ -5,8 +5,10 @@ can also write by hand for a real bulk, an optional `reference/` written by `Ref
 written last, so a directory whose write was interrupted fails to load instead of loading half a benchmark.
 """
 
+import difflib
 import json
 import math
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -92,6 +94,9 @@ def _check_truth(truth):
     v = truth.to_numpy(dtype=float)
     if not np.isfinite(v).all() or (v < 0).any():
         raise ValueError("`truth` fractions must be finite and non-negative (write 0 for an absent cell type)")
+    zero = [s for s, total in zip(truth.columns, v.sum(axis=0)) if total == 0]
+    if zero:
+        raise ValueError(f"`truth` sample(s) {zero[:5]!r} have every fraction 0: a sample needs a composition")
 
 
 def normalize(kind, gt):
@@ -141,16 +146,59 @@ def check_matches_bulk(bulk, kind, gt, true_maturity=None):
         named = set(named)
         missing = [s for s in bulk.columns if s not in named]
         if missing:
-            raise ValueError(f"the {kind} table has no rows for bulk sample(s) {missing[:5]}"
-                             + (f" (and {len(missing) - 5} more)" if len(missing) > 5 else ''))
+            extra = [s for s in named if s not in samples]
+            raise ValueError(f"the {kind} table has no rows for bulk sample(s) {missing[:5]!r}"
+                             + (f" (and {len(missing) - 5} more)" if len(missing) > 5 else '')
+                             + (f"; it names sample(s) that are not in the bulk: {extra[:5]!r}" if extra else ''))
     else:
         missing = list(dict.fromkeys(s for s in named if s not in samples))
         if missing:
-            raise ValueError(f"the {kind} table names sample(s) that are not in the bulk: {missing[:5]}")
+            raise ValueError(f"the {kind} table names sample(s) that are not in the bulk: {missing[:5]!r}")
     if true_maturity is not None:
         missing = [s for s in true_maturity.index if s not in samples]
         if missing:
-            raise ValueError(f"`true_maturity` has sample(s) that are not in the bulk: {missing[:5]}")
+            raise ValueError(f"`true_maturity` has sample(s) that are not in the bulk: {missing[:5]!r}")
+
+
+def _closest(label, candidates):
+    """Hint for a label that is not in the reference: same label ignoring case, else the closest spellings."""
+    same = [c for c in candidates if c.lower() == label.lower()]
+    near = same or difflib.get_close_matches(label.lower(), [c.lower() for c in candidates], n=2, cutoff=0.6)
+    if not same:
+        lower = {c.lower(): c for c in candidates}
+        near = [lower[n] for n in near]
+    return f"{label!r} (did you mean {' or '.join(map(repr, near))}?)" if near else repr(label)
+
+
+def check_against_reference(kind, gt, ref):
+    """Labels of a ground truth that the reference does not know: a cell type with a non-zero fraction in `truth`
+    that is not a cell type of the reference, or a group of `expected` that is neither a group of `ref.groups` nor (for a cell type without a
+    group) a cell type. The metrics would silently drop them (truth is renormalised over the reference's types), so
+    they raise ValueError, with the closest spellings. A label the reference has but drops because it has fewer
+    than `min_cells` cells only warns: dropping it is the documented behaviour. `pairs` and `order` name only
+    samples, so there is nothing to check."""
+    if kind not in ('truth', 'expected'):
+        return
+    gt = normalize(kind, gt)
+    groups = None if ref.groups is None else dict(ref.groups)
+    def label(t):
+        return t if groups is None else groups.get(t, t)
+    every = list(dict.fromkeys(ref.by_sample.index.get_level_values('cell_type')))
+    if kind == 'truth':
+        named = [t for t in gt.index if (gt.loc[t] > 0).any()]
+        known, kept, what = every, set(ref.cell_types), 'cell type(s)'
+    else:
+        named = list(dict.fromkeys(g for gs in gt.values() for g in gs))
+        known = list(dict.fromkeys(label(t) for t in every))
+        kept, what = {label(t) for t in ref.cell_types}, 'group(s)'
+    unknown = [t for t in named if t not in set(known)]
+    if unknown:
+        hints = ', '.join(_closest(t, known) for t in unknown[:5])
+        raise ValueError(f"the {kind} table names {what} that the reference does not have: {hints}")
+    dropped = [t for t in named if t not in kept]
+    if dropped:
+        warnings.warn(f"the {kind} table names {what} {dropped[:5]!r} that the reference drops (fewer than "
+                      f"min_cells={ref.min_cells} cells); their share is left out of the metrics", stacklevel=3)
 
 
 # --- ground-truth tables ---------------------------------------------------------------------------------------
@@ -186,12 +234,24 @@ def _read_table(path, columns, what):
     if not path.is_file():
         raise FileNotFoundError(f"{what} file not found: {path}")
     # every column as a string: labels such as 0001, 1.0 or NA are kept as written
-    df = pd.read_csv(path, sep=_sep(path), dtype=str, keep_default_na=False, na_filter=False,
-                     encoding='utf-8-sig')
+    sep = _sep(path)
+    try:
+        df = pd.read_csv(path, sep=sep, dtype=str, keep_default_na=False, na_filter=False, encoding='utf-8-sig')
+    except UnicodeDecodeError:
+        raise ValueError(f"{path}: not UTF-8 text; save it as UTF-8 (\"CSV UTF-8\" in Excel)") from None
+    # spaces around a header are a typing slip; labels are kept as written (they must match the reference's)
+    df.columns = [str(c).strip() for c in df.columns]
     missing = [c for c in columns if c not in df.columns]
     if missing:
+        hint = ''
+        if len(df.columns) == 1:
+            other = [d for d in (',', ';', '\t') if d != sep and d in df.columns[0]]
+            if other:
+                hint = (f"; this file is read as {'comma' if sep == ',' else 'tab'}-separated (.csv is comma-, "
+                        f".tsv and .txt tab-separated), but its header looks {other[0]!r}-separated")
         raise ValueError(f"{path}: a {what} table needs the columns {columns}; missing {missing} "
-                         f"(found {list(df.columns)})")
+                         f"(found {list(df.columns)}){hint}")
+    df = df[~(df == '').all(axis=1)]          # blank rows, e.g. ',,,' left by a spreadsheet
     if df.empty:
         raise ValueError(f"{path}: the {what} table has no rows")
     df = df[columns]
@@ -203,6 +263,8 @@ def _read_table(path, columns, what):
 
 
 def _number(x):
+    if '_' in x:
+        return math.nan         # float() would read 1_0 as 10
     try:
         return float(x)         # Python's parser: exact round trip of repr(), unlike pandas.to_numeric
     except ValueError:
@@ -214,7 +276,7 @@ def _numbers(df, col, path):
     bad = df.index[~np.isfinite(v)].tolist()
     if bad:
         raise ValueError(f"{path}: `{col}` must be a number in data row(s) {[i + 1 for i in bad[:5]]} "
-                         f"(found {df[col][bad[:3]].tolist()})")
+                         f"(found {df.loc[bad[:3], col].tolist()!r})")
     return pd.Series(v, index=df.index)
 
 
@@ -245,6 +307,9 @@ def read_ground_truth(path, kind):
         samples, types = pd.unique(df['sample']), pd.unique(df['cell_type'])
         wide = df.pivot(index='cell_type', columns='sample', values='fraction')
         wide = wide.reindex(index=types, columns=samples).fillna(0.0)
+        zero = [s for s in samples if wide[s].sum() == 0]
+        if zero:
+            raise ValueError(f"{path}: sample(s) {zero[:5]!r} have every fraction 0: a sample needs a composition")
         return pd.DataFrame(wide.to_numpy(dtype=float), index=_object_index(types), columns=_object_index(samples))
     if kind == 'expected':
         _no_duplicates(df, ['sample', 'group'], path)

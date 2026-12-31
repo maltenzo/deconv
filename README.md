@@ -223,7 +223,7 @@ truth = evaluation.read_ground_truth('truth_b.tsv', 'truth')   # just the table,
 
 | File | Contents |
 |---|---|
-| `bulk.parquet` | A `gene` column, then one column per sample, with the bulk's values and dtypes. |
+| `bulk.parquet` | A `gene` column, then one column per sample, with the bulk's exact values. Plain numpy dtypes (float, int) are kept; a nullable pandas dtype comes back as numpy (an `Int64` column with NA as float64 with NaN). |
 | `<kind>.tsv` | The ground truth in the long format of its kind (`truth.tsv`, `expected.tsv`, `pairs.tsv` or `order.tsv`; see below). |
 | `true_maturity.tsv` | Only if `true_maturity` is set (`maturity_sections`): `sample`, `maturity`. |
 | `reference/` | Only if the benchmark has its own reference (`cell_mixtures`, `maturity_sections`): written by `Reference.save`, with `reference_provenance` as its provenance. |
@@ -273,8 +273,16 @@ root_1	3	tip_2-3mm
 Every sample of the bulk must have rows in a `truth` or `expected` table, and every sample in a `pairs` or `order`
 table must be in the bulk; `from_files`, `save` and `load` check this. Repeated rows (the same sample and cell type,
 the same sample in a pair or series, two samples at the same position) are refused, and so are empty labels and
-fractions that are negative or not numbers. `expected`, `pairs` and `order` need `groups` in the reference to be
+fractions that are negative or not numbers (`1_0` included), and a `truth` sample whose fractions are all 0. Spaces
+around a header are ignored, but labels are kept exactly as written, spaces included, since they must match the
+bulk and the reference; error messages quote them. Blank rows (such as `,,,` left by a spreadsheet) are skipped.
+Files must be UTF-8 (in Excel, "CSV UTF-8"). `expected`, `pairs` and `order` need `groups` in the reference to be
 scored.
+
+`bench.check_against(ref)` checks the ground truth against a reference (the benchmark's own, if it has one): a
+`truth` cell type with a non-zero fraction, or an `expected` group, that the reference does not have raises an error
+naming the closest spellings (`'Cortex' (did you mean 'cortex'?)`); the metrics would otherwise drop it silently. A
+label the reference drops for having fewer than `min_cells` cells only warns. `compare` runs this check first.
 
 `from_files(name, bulk, ground_truth, kind, reference=None, notes='')` takes the bulk as a DataFrame or a parquet
 file (with a `gene` column, or with the genes as the pandas index, as `bulk.to_parquet` writes it).
@@ -287,9 +295,9 @@ After a round trip, `expected` holds lists (a set is saved sorted), `pairs` tupl
 
 **Overwriting** follows the rules of `Reference.save`: `overwrite=True` removes only what `save` writes (and inside
 `reference/` only a saved reference), refuses before deleting anything a directory that does not look like a saved
-benchmark, removes symlinked entries as links, and refuses a `path` that is itself a symlink.
+benchmark, removes symlinked entries as links, and with `overwrite=True` refuses a `path` that is itself a symlink.
 `load(path, load_reference=True)` refuses newer format versions and directories with missing files or fields;
-`load_reference=False` leaves `reference` as `None`.
+`load_reference=False` leaves `reference` as `None`, so saving that benchmark again writes it without `reference/`.
 
 ### Plotting (`deconv.plotting`)
 
