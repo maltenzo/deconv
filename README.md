@@ -16,6 +16,12 @@ uv run pytest                 # tests on a synthetic atlas (seconds)
 
 From another project: `uv add "deconv @ git+https://github.com/maltenzo/deconv"` (or `--editable` with a local copy).
 
+There is also a container image with everything, R and BayesPrism included (see [container/](container/README.md)):
+
+```bash
+apptainer exec docker://ghcr.io/maltenzo/deconv:0.2.0 deconv --version
+```
+
 ## Usage in 5 lines
 
 ```python

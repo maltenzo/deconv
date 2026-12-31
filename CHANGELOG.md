@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — 2026-12-31
+
+A command line with one subcommand per pipeline step, saved references and benchmarks, a registry of methods, and a
+published container image.
 
 ### Added
 
@@ -47,6 +50,8 @@
   `validate`) turns the second into a warning and is recorded in `provenance`; `metacells` inherits it from the
   reference when the layer is the same. Other non-integer values (ambient-corrected counts) warn.
   `Reference.from_anndata` checks the same sample: negative values raise, non-integer values warn.
+- Container image `ghcr.io/maltenzo/deconv` (linux/amd64), with R and BayesPrism. Each version tag is built, tested
+  and published by GitHub Actions; the release notes give its digest. See `container/README.md`.
 
 ### Changed
 
@@ -69,6 +74,10 @@
   reference, or an explicit `genes` list none of whose genes is shared, is still a `ValueError`.
 - `DWLS` with fewer than 2 genes raises `NotApplicable` instead of failing with "zero-size array to reduction
   operation minimum".
+- `container/Dockerfile` replaces the Apptainer definition `container/deconv.def`. The Python packages come from
+  `uv.lock`, the base image is pinned by digest, and `ps` is included (Nextflow needs it). JupyterLab, pytest, the
+  tests and the example notebooks are no longer in the image, and there is no runscript: run
+  `apptainer exec <image> python my_script.py`.
 
 ## 0.1.0 — 2026-12-30
 
